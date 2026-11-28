@@ -18,7 +18,7 @@ latency off for playing through the plugin as it happens, and the first few mill
 each sound are then cut at the pitch found before it. The editor has a control for each
 parameter and shows the input's spectrum and the note nearest its detected pitch.
 
-https://github.com/user-attachments/assets/6167cec1-cfab-46a3-8f7f-073d8812b617
+<https://github.com/user-attachments/assets/6167cec1-cfab-46a3-8f7f-073d8812b617>
 
 ## Behavior
 
