@@ -329,13 +329,11 @@ impl Detector {
     let tracked_best = tracked.map_or((0, 0.0), |(best, _)| best);
     // what a look finds goes first, and the held pitch stands where that is out of its reach
     let looked = look.then(|| self.look(tracked_best));
-    let taken = looked
-      .into_iter()
-      .chain([tracked_best])
-      .find_map(|(lag, score)| {
-        let period = (score >= self.needed).then(|| self.refined(lag, score, scored))?;
-        Some((self.steadied(lag, period)?, score, period))
-      });
+    let mut candidates = looked.into_iter().chain([(tracked_best, false)]);
+    let taken = candidates.find_map(|((lag, score), halves_held)| {
+      let period = (score >= self.needed).then(|| self.refined(lag, score, scored))?;
+      Some((self.steadied(lag, period, halves_held)?, score, period))
+    });
     self.needed = match taken {
       Some((_, score, _))
         if score >= LOCK_SCORE || (self.needed == HOLD_SCORE && score > HOLD_SCORE) =>
@@ -367,12 +365,15 @@ impl Detector {
   }
 
   /// what is held once an estimate of `period` analysis samples at `lag` is taken, none if it is
-  /// out of reach of the pitch held, or of the one lost if that was lately
-  fn steadied(&self, lag: usize, period: f32) -> Option<Held> {
+  /// out of reach of the pitch held, or of the one lost if that was lately. `halves_held` says
+  /// the lag is the half of the held one, which a look took for the pitch the held one is an
+  /// octave under, so the pitch held is followed from an octave up
+  fn steadied(&self, lag: usize, period: f32, halves_held: bool) -> Option<Held> {
     let octaves = period.log2();
     let out_of_reach = |steady: f32| 12.0 * (octaves - steady).abs() > REACH_SEMITONES;
     let steady = match (self.held, self.lost) {
       (Some(Held { steady, at, .. }), _) => {
+        let steady = if halves_held { steady - 1.0 } else { steady };
         if out_of_reach(steady) {
           return None;
         }
@@ -495,20 +496,20 @@ impl Detector {
 
   /// a look at the lags the crossings suggest. `tracked` stands if it is good enough, else
   /// a good enough suggestion replaces it, and a lag good enough either way gives way to its
-  /// half if that scores no worse
-  fn look(&self, tracked: (usize, f32)) -> (usize, f32) {
+  /// half if that scores no worse. with the lag comes whether it is the half of `tracked`
+  fn look(&self, tracked: (usize, f32)) -> ((usize, f32), bool) {
     let chosen = if tracked.1 >= LOCK_SCORE {
       tracked
     } else {
       match self.suggested() {
         Some(suggested) if suggested.1 >= LOCK_SCORE => suggested,
-        _ => return tracked,
+        _ => return (tracked, false),
       }
     };
     let halves = chosen.0 * 98 / 200..chosen.0 * 102 / 200;
     match self.best_of(halves.clone()) {
-      Some(half) if self.in_range(&halves) && half.1 >= chosen.1 => half,
-      _ => chosen,
+      Some(half) if self.in_range(&halves) && half.1 >= chosen.1 => (half, chosen == tracked),
+      _ => (chosen, false),
     }
   }
 
@@ -739,6 +740,33 @@ mod tests {
       "{actual} Hz detected as {detected} Hz"
     );
     assert_eq!(lost, 0, "the pitch was dropped on the way");
+  }
+
+  /// a voice can start creaky, with every other pulse weaker, which repeats only over two
+  /// periods and is taken up an octave low. once the pulses even out the pitch moves up to
+  /// its own, though that is further than a held pitch reaches
+  #[test]
+  fn a_pitch_taken_an_octave_low_moves_up() {
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+      for hz in [220.0, 330.0] {
+        let (samples, creaky) = (2 * rate as usize, rate as usize / 10);
+        // the pulses at half the pitch fall on every other one at the pitch, so taking half
+        // of them away halves every other pulse
+        let even = vowel_sampled_at(rate, samples, |_| hz);
+        let half_while_creaky = |index| if index < creaky { hz / 2.0 } else { 0.0 };
+        let halved = vowel_sampled_at(rate, samples, half_while_creaky);
+        let signal = even
+          .iter()
+          .zip(&halved)
+          .map(|(even, halved)| even - 0.5 * halved);
+        let periods = estimates(signal, rate, Range::Mid);
+        let detected = periods.last().map(|period| rate / period);
+        assert!(
+          detected.is_some_and(|detected| (detected / hz - 1.0).abs() < 0.01),
+          "{hz} Hz at {rate} Hz ends detected as {detected:?} Hz"
+        );
+      }
+    }
   }
 
   /// a held pitch that glides is followed without losing it
