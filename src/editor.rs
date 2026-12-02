@@ -8,17 +8,17 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use nice_plug::prelude::*;
-use potpot_controls::interaction::{Push, Readout, Touch};
+use potpot_controls::interaction::Readout;
 use potpot_window::nice_plug::{Bound, Misbound};
-use potpot_window::{Feed, Remembered, Settings};
+use potpot_window::{Feed, Remembered};
 
-use self::panel::{HEIGHT, READOUT_LETTERS, WIDTH};
+use self::panel::READOUT_LETTERS;
 use crate::notes::Mode;
 use crate::params::{CanWeTalkParams, Division};
 use crate::pitch::Range;
 
 /// the plugin's panel as the wrapper has it
-pub type Editor = potpot_window::nice_plug::Editor<panel::Panel>;
+pub type Editor = potpot_window::nice_plug::Editor<potpot_panel::Lit>;
 
 /// the controls on the panel, by their groups in the order the host lists them
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,8 +137,8 @@ impl Control {
     }
   }
 
-  /// the control bound to its parameter. every readout is the same window in the panel, with
-  /// room for as many letters
+  /// the plugin's parameter the control turns, as the panel binds it. the panel's parts set
+  /// how it is turned and its readout, so the readout here is never read
   fn bound(self, params: &CanWeTalkParams) -> Bound {
     let readout = Readout::new(READOUT_LETTERS);
     let CanWeTalkParams {
@@ -182,9 +182,6 @@ impl Control {
     if let Self::Pitch | Self::Formant | Self::SlideFormant = self {
       bound.step = Some(1.0);
     }
-    if self.kind() == Kind::Switch {
-      bound.touch = Touch::Press(Push::Latching);
-    }
     bound
   }
 }
@@ -192,22 +189,12 @@ impl Control {
 /// the editor of a plugin with these parameters, which draws what the audio thread writes to
 /// `feed`. the size the user gives its window is kept with the parameters
 pub(crate) fn editor(params: Arc<CanWeTalkParams>, feed: Feed) -> Result<Editor, Misbound> {
-  let mut settings = Settings::new("CanWeTalk", [WIDTH, HEIGHT]);
-  // the window is no smaller and no larger than this many times the panel's size
-  settings.scales = [0.6, 2.0];
-  (settings.menu, settings.grip) = panel::furniture();
-  settings.feed = feed;
-  let bound = Control::ALL.map(|control| control.bound(&params));
   let (get, set) = (Arc::clone(&params), Arc::clone(&params));
   let remembered = Remembered {
     get: Box::new(move || get.editor_scale.load(Ordering::Relaxed)),
     set: Box::new(move |scale| set.editor_scale.store(scale, Ordering::Relaxed)),
   };
-  Editor::new(
-    params,
-    settings,
-    bound.into(),
-    remembered,
-    panel::Panel::new,
-  )
+  potpot_panel::nice_plug::editor(params, remembered, move |params| {
+    panel::build(params, feed.clone())
+  })
 }

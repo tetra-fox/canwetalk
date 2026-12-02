@@ -1,34 +1,35 @@
 //! what the panel is made of and where everything on it goes
 
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::ops::Range;
 use std::sync::Arc;
 
 use potpot::glam::{Mat4, Vec2, Vec3};
 use potpot::parts::{self, Handle, LedArc, LedRing, LedStops, Meter, PushSwitch, Screen, Vent};
-use potpot::{Anisotropy, Light, Look, Material, Mesh, Object, Place, Renderer, Scene};
+use potpot::{Anisotropy, Light, Look, Material, Mesh, Object};
 use potpot_controls::axis::Axis;
 use potpot_controls::flat::{Color, Dashes, Flat};
 use potpot_controls::furniture::{GripLook, MenuLook};
-use potpot_controls::interaction::{Edit, Push, Reading, Target};
+use potpot_controls::interaction::{Push, Target};
 use potpot_controls::layout::{Pack, middle, pack};
 use potpot_controls::plot::{Chart, Plot};
 use potpot_controls::stroke;
-use potpot_window::{Gpu, Skin, View, wgpu};
+use potpot_panel::{ControlId, Frame, Glow, Panel, Parameter};
+use potpot_window::Feed;
+use potpot_window::nice_plug::Bound;
 
 use nice_plug::prelude::Enum;
 
 use super::{Control, Kind, note};
 use crate::notes::Mode;
-use crate::params::SHIFT_SEMITONES;
+use crate::params::{CanWeTalkParams, SHIFT_SEMITONES};
 use crate::pitch::Range as Detected;
 use crate::spectrum::{
   BANDS, FLOOR_DB, FOLLOW_SLOT, HERTZ, INPUT_BANDS, INPUT_LEVEL, OUTPUT_BANDS, OUTPUT_LEVEL,
   PITCH_SLOT, VOICE_SLOTS,
 };
 
-pub(super) const WIDTH: f32 = 936.0;
-pub(super) const HEIGHT: f32 = 525.0;
+const WIDTH: f32 = 936.0;
+const HEIGHT: f32 = 525.0;
 /// how far a point slides across the picture for each unit of its height: seen a little
 /// from in front
 const LEAN: Vec2 = Vec2::new(0.0, -0.3);
@@ -39,8 +40,7 @@ const LEFT: f32 = EAR + 8.0;
 const RIGHT: f32 = WIDTH - EAR - 8.0;
 /// the light built into the hardware
 const CYAN: Vec3 = Vec3::new(0.2, 0.85, 1.0);
-/// the color of the caret and the selection while a value is typed, and of the range of
-/// pitches detection looks for on the screen
+/// the color of the range of pitches detection looks for on the screen
 const AMBER: Vec3 = Vec3::new(1.0, 0.66, 0.14);
 /// the one color for a warning, which a level meter turns near full scale
 const ORANGE: Vec3 = Vec3::new(1.0, 0.38, 0.05);
@@ -56,19 +56,11 @@ const HEADING_LIT: f32 = 1.0;
 const LABEL_LIT: f32 = 0.85;
 /// the windows the controls' values show in
 const WINDOW: Vec2 = Vec2::new(64.0, 17.0);
-/// how much wider and taller the rim around a window is than the window, and how high it
-/// stands over the glass
-const WINDOW_FRAME: f32 = 4.0;
-const WINDOW_RIM: f32 = 1.8;
-/// how high the glass of a window is, which what it shows is lit on
-const GLASS_UP: f32 = 0.5;
-/// the figures a window shows its value in: how tall, and how wide their strokes. a unit
-/// that is a word comes after them in smaller letters standing on the same line, and one
-/// that is a sign as tall as they are, both in finer strokes
+/// how much wider and taller the frame around a window is than its glass, as the panel's
+/// readouts have it
+const WINDOW_FRAME: f32 = 6.0;
+/// how tall the letters are that a window shows its value in
 const READOUT_TALL: f32 = 7.0;
-const READOUT_WEIGHT: f32 = 1.2;
-const UNIT_TALL: f32 = 5.0;
-const UNIT_WEIGHT: f32 = 0.9;
 /// how many letters as tall as the figures fit in a window with two points clear at each end
 pub(super) const READOUT_LETTERS: usize = {
   let mut letters = 0;
@@ -221,7 +213,7 @@ const STRIP_CLEAR: f32 = 8.0;
 /// between the controls and the names under them, and between the names and the windows
 const OVER_GAP: f32 = 5.5;
 const UNDER_GAP: f32 = 10.0;
-const NAME_GAP: f32 = 6.0;
+const NAME_GAP: f32 = 4.0;
 
 /// a group of controls, set in a field under its name
 struct Group {
@@ -517,10 +509,6 @@ impl Spot {
   fn middle(self) -> Vec2 {
     Vec2::new(self.x, self.row.middle)
   }
-
-  fn window(self) -> Vec3 {
-    Vec3::new(self.x, self.row.window, 0.0)
-  }
 }
 
 /// a field set into the panel, `across` and `down` it, with a name over what is in it. `y` is
@@ -723,41 +711,6 @@ fn layout(border: f32) -> ([Spot; Control::ALL.len()], Vec<Field>) {
   )
 }
 
-/// objects on their way into a scene, and for each of them what a press on it is on
-#[derive(Clone, Default)]
-struct Drawn {
-  objects: Vec<Object>,
-  targets: Vec<Option<Target>>,
-}
-
-impl Drawn {
-  fn put(&mut self, mesh: &Arc<Mesh>, at: Vec3, material: Material, target: Option<Target>) {
-    self.place(mesh, Mat4::from_translation(at), material, target);
-  }
-
-  fn place(
-    &mut self,
-    mesh: &Arc<Mesh>,
-    transform: Mat4,
-    material: Material,
-    target: Option<Target>,
-  ) {
-    self.objects.push(Object {
-      mesh: Arc::clone(mesh),
-      transform,
-      material,
-      picture: Vec::new(),
-    });
-    self.targets.push(target);
-  }
-
-  /// adds objects no press is on
-  fn extend(&mut self, objects: impl IntoIterator<Item = Object>) {
-    self.objects.extend(objects);
-    self.targets.resize(self.objects.len(), None);
-  }
-}
-
 /// a flat mesh leaned over to the right the way slanted letters are: `slope` further across
 /// for each point further up the panel
 fn slanted(mut mesh: Mesh, slope: f32) -> Mesh {
@@ -885,75 +838,6 @@ fn lit(level: f32) -> Material {
   Material::lamp(CYAN * level)
 }
 
-/// what a window shows, as meshes
-struct Lettering {
-  /// the figures, the unit and the selection it was made from
-  of: (String, String, Range<usize>),
-  /// the figures that are not selected, each in its place among them all
-  figures: Arc<Mesh>,
-  /// how far across from the window's middle the figures' own middle is
-  figures_at: f32,
-  /// the unit, and where its middle is from the window's
-  unit: Option<(Arc<Mesh>, Vec2)>,
-  /// the figures that are selected, the block behind them, and how far across from the
-  /// figures' middle the block's is
-  selected: Option<(Arc<Mesh>, Arc<Mesh>, f32)>,
-}
-
-impl Lettering {
-  fn new(figures: &str, unit: &str, selected: Range<usize>) -> Self {
-    let count = figures.chars().count();
-    let wide = stroke::width(count, READOUT_TALL).max(0.0);
-    // a unit written after a space is a word, which stands off from the figures
-    let name = unit.trim_start();
-    let (gap, unit_tall) = if name.len() < unit.len() {
-      (4.0, UNIT_TALL)
-    } else {
-      (2.2, READOUT_TALL)
-    };
-    let unit_wide = stroke::width(name.chars().count(), unit_tall);
-    let all = if name.is_empty() {
-      wide
-    } else {
-      wide + gap + unit_wide
-    };
-    // the figures with a space for each that is or is not selected, which keeps the others
-    // where they are
-    let only = |within: bool| -> String {
-      (figures.chars().enumerate())
-        .map(|(place, figure)| {
-          if selected.contains(&place) == within {
-            figure
-          } else {
-            ' '
-          }
-        })
-        .collect()
-    };
-    let lettered = |text: &str| Arc::new(parts::legend(text, READOUT_TALL, READOUT_WEIGHT));
-    Self {
-      figures: lettered(&only(false)),
-      figures_at: (wide - all) / 2.0,
-      unit: (!name.is_empty()).then(|| {
-        (
-          Arc::new(parts::legend(name, unit_tall, UNIT_WEIGHT)),
-          // down the window by as much as stands it on the line the figures stand on
-          Vec2::new((all - unit_wide) / 2.0, (READOUT_TALL - unit_tall) / 2.0),
-        )
-      }),
-      selected: (!selected.is_empty()).then(|| {
-        // from the gap before the first of them to the gap after the last
-        let from = stroke::gap(count, selected.start, READOUT_TALL);
-        let to = stroke::gap(count, selected.end, READOUT_TALL);
-        let half = Vec3::new((to - from) / 2.0, READOUT_TALL / 2.0 + 2.0, 0.0);
-        let block = Mesh::cuboid(-half, half + Vec3::Z * 0.15);
-        (lettered(&only(true)), Arc::new(block), (from + to) / 2.0)
-      }),
-      of: (figures.to_owned(), unit.to_owned(), selected),
-    }
-  }
-}
-
 /// the point `out` from a knob's middle where the knob points at `turn` of its sweep
 fn around(middle: Vec2, turn: f32, out: f32) -> Vec2 {
   let (sin, cos) = ((turn - 0.5) * parts::KNOB_SWEEP).sin_cos();
@@ -969,655 +853,585 @@ fn choice_at(middle: Vec2, turn: f32, name: &str) -> Vec2 {
   around(middle, turn, CHOICE_OUT) + Vec2::X * side * half
 }
 
-/// meshes and what each is made of
-type Parts = Vec<(Arc<Mesh>, Material)>;
+/// the metal of the panel, bead blasted more than brushed
+fn metal() -> Material {
+  Material {
+    anisotropy: Anisotropy::Brushed(0.35),
+    grain: 0.3,
+    ..Material::brushed(GUNMETAL)
+  }
+}
 
-/// the meshes of a knob that turn with it: its glossy black body, a face of spun aluminium if
-/// it is `capped`, and the lit line on it
-fn knob_parts(knob: parts::Knob, capped: bool) -> Parts {
-  // black plastic with a tight highlight
-  let body = Material {
+/// the dark gap anything set into the panel or the strip sits in
+fn hole() -> Material {
+  Material::matte(Vec3::splat(0.01))
+}
+
+/// the body of every knob, black plastic with a tight highlight
+fn knob_body() -> Material {
+  Material {
     roughness: 0.12,
     ..Material::glossy(Vec3::splat(0.008))
+  }
+}
+
+/// the face of spun aluminium on a capped knob, which covers this much of its top by radius
+fn knob_cap(knob: parts::Knob) -> (Mesh, Material) {
+  (knob.cap(0.86), Material::spun(Vec3::new(0.78, 0.79, 0.81)))
+}
+
+/// an object of `mesh` placed by `transform`, with no picture on it
+fn object(mesh: &Arc<Mesh>, transform: Mat4, material: Material) -> Object {
+  Object {
+    mesh: Arc::clone(mesh),
+    transform,
+    material,
+    picture: Vec::new(),
+  }
+}
+
+/// adds a mesh that never moves with its origin at `at`, which may stand off the panel
+fn put(panel: &mut Panel<Bound>, mesh: Mesh, at: Vec3, material: Material) {
+  panel.place(&Arc::new(mesh), Mat4::from_translation(at), material);
+}
+
+/// adds objects that never move
+fn fix(panel: &mut Panel<Bound>, objects: impl IntoIterator<Item = Object>) {
+  for Object {
+    mesh,
+    transform,
+    material,
+    ..
+  } in objects
+  {
+    panel.place(&mesh, transform, material);
+  }
+}
+
+/// lettering and lines lit from inside the panel, with where each is and how brightly it is lit
+/// at the full light of what it belongs to
+type Lights = Vec<(Arc<Mesh>, Vec3, f32)>;
+
+/// how brightly the envelope's lettering, lights and screen are lit, from the mode its
+/// parameter is at
+fn envelope_light(frame: &Frame<'_>, mode: Parameter) -> f32 {
+  if plays_envelope(frame.value(mode)) {
+    1.0
+  } else {
+    DIMMED
+  }
+}
+
+/// the panel the editor draws, with a part for each of `params`' controls and a screen that
+/// shows what the audio thread writes to `feed`
+pub(super) fn build(params: &CanWeTalkParams, feed: Feed) -> Panel<Bound> {
+  let mut panel = Panel::new("CanWeTalk", [WIDTH, HEIGHT]);
+  // the window is no smaller and no larger than this many times the panel's size
+  panel.settings.scales = [0.6, 2.0];
+  (panel.settings.menu, panel.settings.grip) = furniture();
+  panel.settings.feed = feed;
+  panel.heights = [-8.0, 48.0];
+  panel.lean = LEAN;
+  // under a dim wide light, which leaves what glows to show
+  panel.light = Light {
+    color: Vec3::splat(0.6),
+    softness: 3.0,
+    ..Light::default()
   };
-  let mut parts = vec![(Arc::new(knob.body()), body)];
-  if capped {
-    parts.push((
-      Arc::new(knob.cap(0.86)),
-      Material::spun(Vec3::new(0.78, 0.79, 0.81)),
-    ));
+  panel.look = Look {
+    soften: 0.2,
+    vignette: 0.4,
+    bloom: 0.6,
+    bloom_radius: 10.0,
+    ..Look::default()
+  };
+  panel.plate = Some(metal());
+  // every part's look, before the parts that take it
+  panel.style.knob = [knob_body(), Material::lamp(CYAN)];
+  panel.style.readout_room = READOUT_LETTERS;
+  panel.style.readout_half = WINDOW / 2.0;
+  panel.style.readout_tall = READOUT_TALL;
+  panel.style.readout_ink = EDGE;
+  panel.style.glass = screen_glass();
+  panel.style.bezel = Material::satin(STRIP_METAL);
+  panel.style.chrome = Material::satin(Vec3::splat(0.03));
+  // the switches' clear plungers, dark until lit from under them
+  panel.style.rubber = switch().backlight(CYAN, 0.0);
+  let parameters = Control::ALL.map(|control| panel.param(control.bound(params)));
+
+  let screen = Screen::new(SCREEN_SIZE.x, SCREEN_SIZE.y);
+  let (spots, fields) = layout(screen.border);
+  put_frame(&mut panel);
+  let mut dimmed = put_fields(&mut panel, fields, &parameters);
+  dimmed.extend(put_controls(&mut panel, spots, &parameters));
+  // the envelope's lettering and lines dim with it
+  let mode = parameters[Control::Mode as usize];
+  panel.draw(move |frame, drawn| {
+    let light = envelope_light(frame, mode);
+    drawn.extend(
+      (dimmed.iter())
+        .map(|(mesh, at, level)| object(mesh, Mat4::from_translation(*at), lit(level * light))),
+    );
+  });
+
+  // the screen in its bezel, with lines across and up it that the spectrum is drawn over
+  let shown = panel.screen(screen, SCREEN_AT);
+  panel.layer(shown, |_| (), |&()| lines());
+  let detect = parameters[Control::Detect as usize];
+  panel.layer(
+    shown,
+    move |frame| {
+      let looked = chosen::<Detected>(frame.value(detect)).hz();
+      (frame.feed().to_vec(), looked)
+    },
+    |(feed, looked)| spectrum(feed, *looked),
+  );
+  panel.glow(shown, CYAN, 0.3);
+
+  put_strip(&mut panel);
+  panel
+}
+
+/// adds the plate's rims, and the rack ears at its ends with their handles and screws
+fn put_frame(panel: &mut Panel<Bound>) {
+  let flat = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+  let metal = metal();
+  let hole = hole();
+  let chrome = Material::chrome(Vec3::splat(0.75));
+  // polished steel brushed along the bar, which stands out from the darker metal of the panel
+  let steel = Material {
+    anisotropy: Anisotropy::Brushed(0.6),
+    ..Material::chrome(Vec3::splat(0.85))
+  };
+  // the far side of anything cut into the plate, which the light reaches
+  let lip = Material::matte(GUNMETAL.lerp(Vec3::ONE, 0.3));
+  let (half_wide, half_tall) = (WIDTH / 2.0, HEIGHT / 2.0);
+
+  // a low rim along each edge of the plate that slopes down to it
+  let rim = |half: f32| {
+    let outline = [[0.0, 0.0], [0.0, 2.0], [1.4, 2.0], [4.4, 0.0]].map(Vec2::from);
+    Mesh::extruded(&outline, |_| half, 1.0)
+  };
+  for (half, x, y, turn) in [
+    (half_wide, half_wide, 0.0, 0.0),
+    (half_wide, half_wide, HEIGHT, PI),
+    (half_tall, 0.0, half_tall, -FRAC_PI_2),
+    (half_tall, WIDTH, half_tall, FRAC_PI_2),
+  ] {
+    let turned = rim(half).transformed(Mat4::from_rotation_z(turn));
+    put(panel, turned, flat(x, y), metal);
   }
-  parts.push((Arc::new(knob.line()), Material::lamp(CYAN)));
-  parts
-}
 
-/// objects made for what they show, kept for as long as it is the same
-struct Kept<T> {
-  of: T,
-  objects: Vec<Object>,
-}
-
-/// a layer of a screen's picture, kept for as long as what it is drawn from is the same
-struct KeptLayer<T> {
-  of: T,
-  layer: Arc<Flat>,
-}
-
-/// everything the panel is drawn from, apart from the renderer that draws it
-struct Front {
-  spots: [Spot; Control::ALL.len()],
-  /// everything that never moves or changes
-  fixed: Drawn,
-  /// the lit lettering and lines of the envelope's group, each with how brightly it is lit
-  /// while the envelope plays
-  dimmed: Vec<(Arc<Mesh>, Vec3, f32)>,
-  /// the envelope's screen, and its shape as last drawn, kept for as long as its controls and
-  /// its light are the same
-  display: Display,
-  shape: Option<KeptLayer<[f32; 5]>>,
-  /// where the envelope's screen's face is among the objects that never move
-  display_face: usize,
-  /// the parts of a shift's knob and of the others
-  shift_knob: Parts,
-  selector_knob: Parts,
-  small_knob: Parts,
-  trim_knob: Parts,
-  switch: PushSwitch,
-  plunger: Arc<Mesh>,
-  ring: LedRing,
-  /// one light of a shift's ring
-  ring_light: Arc<Mesh>,
-  arc: LedArc,
-  /// the dark gap an arc is set in and its lens
-  arc_meshes: [Arc<Mesh>; 2],
-  /// the lit arc around each control, kept for as long as it is lit over the same run as
-  /// brightly
-  arcs: Vec<Option<Kept<[f32; 3]>>>,
-  /// the light at each stop of a selector
-  stop_light: Arc<Mesh>,
-  /// the light that shows how loud the output is, and its middle
-  loud_light: Arc<Mesh>,
-  loud: Vec2,
-  meter: Meter,
-  meter_light: Arc<Mesh>,
-  /// where the input's meter and the output's lie, each from its quiet end
-  meters: [Mat4; 2],
-  glass: Arc<Mesh>,
-  /// the lettering of what each window shows, kept for as long as it shows that
-  readouts: Vec<Option<Lettering>>,
-  caret: Arc<Mesh>,
-  screen: Screen,
-  /// where the screen's face is among the objects that never move
-  screen_face: usize,
-  /// the screen's lines and their names, which what it shows lies over
-  lines: Arc<Flat>,
-  shown: Option<KeptLayer<(Vec<f32>, [f32; 2])>>,
-}
-
-impl Front {
-  fn new() -> Self {
-    let screen = Screen::new(SCREEN_SIZE.x, SCREEN_SIZE.y);
-    let (spots, fields) = layout(screen.border);
-    let mut fixed = Drawn::default();
-    // each returns where what it put is among the objects
-    let mut put = |mesh: Mesh, at: Vec3, material: Material, target| {
-      fixed.put(&Arc::new(mesh), at, material, target);
-      fixed.objects.len() - 1
-    };
-    let flat = |x: f32, y: f32| Vec3::new(x, y, 0.0);
-    // bead blasted more than brushed
-    let metal = Material {
-      anisotropy: Anisotropy::Brushed(0.35),
-      grain: 0.3,
-      ..Material::brushed(GUNMETAL)
-    };
-    let hole = Material::matte(Vec3::splat(0.01));
-    let chrome = Material::chrome(Vec3::splat(0.75));
-    // polished steel brushed along the bar, which stands out from the darker metal of the panel
-    let steel = Material {
-      anisotropy: Anisotropy::Brushed(0.6),
-      ..Material::chrome(Vec3::splat(0.85))
-    };
-    // the far side of anything cut into the plate, which the light reaches
-    let lip = Material::matte(GUNMETAL.lerp(Vec3::ONE, 0.3));
-    let (half_wide, half_tall) = (WIDTH / 2.0, HEIGHT / 2.0);
-
-    // the plate, with a low rim along each edge that slopes down to it
-    put(parts::plate(WIDTH, HEIGHT, 6.0), Vec3::ZERO, metal, None);
-    let rim = |half: f32| {
-      let outline = [[0.0, 0.0], [0.0, 2.0], [1.4, 2.0], [4.4, 0.0]].map(Vec2::from);
-      Mesh::extruded(&outline, |_| half, 1.0)
-    };
-    for (half, x, y, turn) in [
-      (half_wide, half_wide, 0.0, 0.0),
-      (half_wide, half_wide, HEIGHT, PI),
-      (half_tall, 0.0, half_tall, -FRAC_PI_2),
-      (half_tall, WIDTH, half_tall, FRAC_PI_2),
-    ] {
-      let turned = rim(half).transformed(Mat4::from_rotation_z(turn));
-      put(turned, flat(x, y), metal, None);
+  // a rack ear at each end, marked off by a groove, with a handle on two blocks down its
+  // middle and a socket screw through a long hole near its top and its bottom, each
+  // socket at another angle
+  let handle = Handle::new(260.0, 22.0, 8.0);
+  for x in [EAR, WIDTH - EAR] {
+    for (from, to, up, material) in [(0.5, 1.2, 0.1, lip), (-0.5, 0.5, 0.2, hole)] {
+      let groove = Mesh::cuboid(Vec3::new(from, 5.0, 0.0), Vec3::new(to, HEIGHT - 5.0, up));
+      put(panel, groove, flat(x, 0.0), material);
     }
+  }
+  for x in [EAR / 2.0, WIDTH - EAR / 2.0] {
+    let mounts = Material::brushed(Vec3::splat(0.4));
+    put(panel, handle.mounts(), flat(x, half_tall), mounts);
+    put(panel, handle.bar(), flat(x, half_tall), steel);
+  }
+  for (x, y, turn) in [
+    (EAR / 2.0, 30.0, 0.4),
+    (EAR / 2.0, HEIGHT - 30.0, 1.3),
+    (WIDTH - EAR / 2.0, 30.0, 2.3),
+    (WIDTH - EAR / 2.0, HEIGHT - 30.0, 0.9),
+  ] {
+    put(panel, parts::slot(16.0, 9.0), flat(x + 0.5, y + 0.5), lip);
+    put(panel, parts::slot(16.0, 9.0), Vec3::new(x, y, 0.05), hole);
+    let turned = Mat4::from_rotation_z(turn);
+    let screw = parts::cap_screw(4.4).transformed(turned);
+    put(panel, screw, flat(x, y), chrome);
+    let socket = parts::hex_socket(4.4).transformed(turned);
+    put(panel, socket, flat(x, y), hole);
+  }
+}
 
-    // a rack ear at each end, marked off by a groove, with a handle on two blocks down its
-    // middle and a socket screw through a long hole near its top and its bottom, each
-    // socket at another angle
-    let handle = Handle::new(260.0, 22.0, 8.0);
-    for x in [EAR, WIDTH - EAR] {
-      for (from, to, up, material) in [(0.5, 1.2, 0.1, lip), (-0.5, 0.5, 0.2, hole)] {
-        let groove = Mesh::cuboid(Vec3::new(from, 5.0, 0.0), Vec3::new(to, HEIGHT - 5.0, up));
-        put(groove, flat(x, 0.0), material, None);
-      }
-    }
-    for x in [EAR / 2.0, WIDTH - EAR / 2.0] {
+/// adds the field each group of controls and the screen are set in, with a cut rim and the name
+/// over them between two lines of light that turn down at their far ends. the envelope's field
+/// has its screen, which shows the shape the envelope's parameters give it. returns the
+/// envelope's name and lines, which are dimmed with it
+fn put_fields(
+  panel: &mut Panel<Bound>,
+  fields: Vec<Field>,
+  parameters: &[Parameter; Control::ALL.len()],
+) -> Lights {
+  let flat = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+  let hole = hole();
+  let mut dimmed = Vec::new();
+  for Field {
+    name,
+    across: [left, right],
+    down: [top, foot],
+    y,
+    display: shown_at,
+  } in fields
+  {
+    let field = parts::inset(
+      right - left,
+      foot - top,
+      FIELD_BORDER,
+      FIELD_UP,
+      FIELD_CORNER,
+    );
+    let at = middle([left, right]);
+    put(panel, field, flat(at, middle([top, foot])), metal());
+    let mut lights = vec![(lit_legend(name, HEADING_TALL), flat(at, y), HEADING_LIT)];
+    let clear = lit_width(name, HEADING_TALL) / 2.0 + 6.0;
+    for (near, far) in [(at - clear, left + RULE_IN), (at + clear, right - RULE_IN)] {
+      let path = [
+        Vec2::new(near, y),
+        Vec2::new(far, y),
+        Vec2::new(far, y + RULE_DROP),
+      ];
       put(
-        handle.mounts(),
-        flat(x, half_tall),
-        Material::brushed(Vec3::splat(0.4)),
-        None,
+        panel,
+        parts::light_line_seat(&path, 0.9, 0.5),
+        Vec3::ZERO,
+        hole,
       );
-      put(handle.bar(), flat(x, half_tall), steel, None);
+      lights.push((parts::light_line(&path, 0.9), Vec3::ZERO, 0.6));
     }
-    for (x, y, turn) in [
-      (EAR / 2.0, 30.0, 0.4),
-      (EAR / 2.0, HEIGHT - 30.0, 1.3),
-      (WIDTH - EAR / 2.0, 30.0, 2.3),
-      (WIDTH - EAR / 2.0, HEIGHT - 30.0, 0.9),
-    ] {
-      put(parts::slot(16.0, 9.0), flat(x + 0.5, y + 0.5), lip, None);
-      put(parts::slot(16.0, 9.0), Vec3::new(x, y, 0.05), hole, None);
-      let turned = Mat4::from_rotation_z(turn);
-      put(
-        parts::cap_screw(4.4).transformed(turned),
-        flat(x, y),
-        chrome,
-        None,
-      );
-      let socket = parts::hex_socket(4.4).transformed(turned);
-      put(socket, flat(x, y), hole, None);
-    }
-
-    // each group of controls and the screen are set in a field with a cut rim, with the name
-    // over them between two lines of light that turn down at their far ends
-    let mut dimmed = Vec::new();
-    let (mut envelope_display, mut display_face) = (None, None);
-    for Field {
-      name,
-      across: [left, right],
-      down: [top, foot],
-      y,
-      display: shown_at,
-    } in fields
-    {
-      let field = parts::inset(
-        right - left,
-        foot - top,
-        FIELD_BORDER,
-        FIELD_UP,
-        FIELD_CORNER,
-      );
-      let at = middle([left, right]);
-      put(field, flat(at, middle([top, foot])), metal, None);
-      // the name and the lines are lit, and the envelope's are dimmed with it
-      let mut lights = vec![(lit_legend(name, HEADING_TALL), flat(at, y), HEADING_LIT)];
-      let clear = lit_width(name, HEADING_TALL) / 2.0 + 6.0;
-      for (near, far) in [(at - clear, left + RULE_IN), (at + clear, right - RULE_IN)] {
-        let path = [
-          Vec2::new(near, y),
-          Vec2::new(far, y),
-          Vec2::new(far, y + RULE_DROP),
-        ];
-        put(
-          parts::light_line_seat(&path, 0.9, 0.5),
-          Vec3::ZERO,
-          hole,
-          None,
-        );
-        lights.push((parts::light_line(&path, 0.9), Vec3::ZERO, 0.6));
-      }
-      // only the envelope's field has its screen
-      if let Some(display) = shown_at {
-        let (screen, at) = (display.screen(), display.at.extend(0.0));
-        display_face = Some(put(screen.face(), at, screen_glass(), None));
-        put(screen.bezel(), at, Material::satin(STRIP_METAL), None);
-        envelope_display = Some(display);
+    match shown_at {
+      Some(display) => {
+        put_envelope_screen(panel, display, parameters);
         dimmed.extend((lights.into_iter()).map(|(mesh, at, level)| (Arc::new(mesh), at, level)));
-      } else {
+      }
+      None => {
         for (mesh, at, level) in lights {
-          put(mesh, at, lit(level), None);
+          put(panel, mesh, at, lit(level));
         }
       }
-    }
-
-    let switch = switch();
-    let ring = shift_ring();
-    let ring_seat = Arc::new(ring.seat());
-    // every selector's lights are the same size, whatever its count of stops
-    let stop = selector_stops(&[]);
-    let stop_seat = Arc::new(stop.seat());
-    for (index, (control, spot)) in Control::ALL.into_iter().zip(spots).enumerate() {
-      let kind = control.kind();
-      let Vec2 { x, y } = spot.middle();
-      match kind {
-        Kind::Shift => {
-          fixed.extend(ring.seats(&ring_seat, x, y));
-          // figures outside the ring, each where the knob points at that shift
-          for share in [-1.0, -0.5, 0.0, 0.5, 1.0_f32] {
-            let figure = match share * SHIFT_SEMITONES {
-              0.0 => "0".to_owned(),
-              semitones => format!("{semitones:+}"),
-            };
-            let at = around(Vec2::new(x, y), (share + 1.0) / 2.0, FIGURES_OUT);
-            let figure = Arc::new(lit_legend(&figure, FIGURES_TALL));
-            fixed.put(&figure, at.extend(0.0), lit(LABEL_LIT), None);
-          }
-        }
-        // a knob's light and the gap it is set in change with its value, so are drawn with it
-        Kind::Knob | Kind::Trim => {}
-        Kind::Selector { choices, printed } => {
-          let stops = selector_stops(choices);
-          fixed.extend(stops.seats(&stop_seat, x, y));
-          if printed {
-            for (stop, name) in (0..).zip(choices) {
-              let legend = Arc::new(lit_legend(name, CHOICE_TALL));
-              let at = choice_at(Vec2::new(x, y), stops.turn(stop), name);
-              fixed.put(&legend, at.extend(0.0), lit(LABEL_LIT), None);
-            }
-          }
-        }
-        Kind::Switch => {
-          let collar = Arc::new(switch.collar());
-          fixed.put(
-            &collar,
-            flat(x, y),
-            Material::satin(Vec3::splat(0.03)),
-            None,
-          );
-        }
-      }
-      // the strip's knob has its name drawn with the strip
-      if kind != Kind::Trim {
-        let name = Arc::new(lit_legend(control.name(), kind.name_tall()));
-        let at = flat(x, spot.row.name);
-        if spot.envelope {
-          dimmed.push((name, at, LABEL_LIT));
-        } else {
-          fixed.put(&name, at, lit(LABEL_LIT), None);
-        }
-      }
-      // the rim the window its value shows in is sunk behind. the glass in it changes with
-      // what it shows
-      if kind.has_window() {
-        let frame = WINDOW + WINDOW_FRAME;
-        let rim = parts::inset(frame.x, frame.y, WINDOW_FRAME / 2.0, WINDOW_RIM, 3.5);
-        let target = Some(Target::Readout(index));
-        fixed.put(&Arc::new(rim), spot.window(), metal, target);
-      }
-    }
-
-    // the screen in its bezel, with lines across and up it that the spectrum is drawn over
-    let Vec2 { x, y } = SCREEN_AT;
-    let screen_face = fixed.objects.len();
-    fixed.put(&Arc::new(screen.face()), flat(x, y), screen_glass(), None);
-    let bezel = screen.bezel();
-    fixed.put(
-      &Arc::new(bezel),
-      flat(x, y),
-      Material::satin(STRIP_METAL),
-      None,
-    );
-
-    // a strip of darker metal between the ears along the bottom, with the parts `strip` places.
-    // the plugin's name is lit over a line of light, light comes through the vents, and the
-    // meters run left to right
-    let mut put = |mesh: Mesh, x: f32, y: f32, z: f32, material: Material| {
-      fixed.put(&Arc::new(mesh), Vec3::new(x, y, z), material, None);
-    };
-    let strip_metal = Material::brushed(STRIP_METAL);
-    let strip_wide = WIDTH - 2.0 * EAR - 8.0;
-    let slab = parts::chamfered_slab(strip_wide, STRIP_TALL, STRIP_UP, 1.2, 4.0);
-    put(slab, half_wide, STRIP_Y, 0.0, strip_metal);
-    let vent = vent();
-    let Strip {
-      in_meter,
-      in_name,
-      in_vent,
-      logo,
-      out_vent,
-      out_name,
-      out_meter,
-      mix_name,
-      loud,
-      ..
-    } = strip();
-    let name = slanted(lit_legend("CANWETALK", 13.0), 0.2);
-    put(name, middle(logo), STRIP_Y - 2.0, STRIP_UP, lit(1.0));
-    let underline = [
-      Vec2::new(logo[0], STRIP_Y + 9.5),
-      Vec2::new(logo[1] - 4.0, STRIP_Y + 9.5),
-    ];
-    let seat = parts::light_line_seat(&underline, 0.9, 0.5);
-    put(seat, 0.0, 0.0, STRIP_UP, hole);
-    put(
-      parts::light_line(&underline, 0.9),
-      0.0,
-      0.0,
-      STRIP_UP,
-      lit(0.7),
-    );
-    for span in [in_vent, out_vent] {
-      put(vent.slots(), middle(span), STRIP_Y, STRIP_UP, hole);
-      put(vent.holes(), middle(span), STRIP_Y, STRIP_UP, lit(0.55));
-    }
-    let meter = meter();
-    let meter_seat = Arc::new(meter.seat());
-    let meters = [in_meter, out_meter].map(|span| {
-      Mat4::from_translation(Vec3::new(span[0], STRIP_Y, STRIP_UP))
-        * Mat4::from_rotation_z(FRAC_PI_2)
-    });
-    let names = (METER_NAMES.into_iter().zip([in_name, out_name]))
-      .map(|(name, span)| (name, span, STRIP_LETTERS))
-      .chain([(Control::Mix.name(), mix_name, Kind::Trim.name_tall())]);
-    for (name, span, tall) in names {
-      put(
-        lit_legend(name, tall),
-        middle(span),
-        STRIP_Y,
-        STRIP_UP,
-        lit(LABEL_LIT),
-      );
-    }
-    let meter_seats: Vec<Object> = (meters.iter())
-      .flat_map(|place| {
-        meter.seats(&meter_seat, 0.0, 0.0).map(|seat| Object {
-          transform: *place * seat.transform,
-          ..seat
-        })
-      })
-      .collect();
-    put(
-      parts::led_seat(LOUD_LIGHT_SIZE),
-      middle(loud),
-      STRIP_Y,
-      STRIP_UP,
-      hole,
-    );
-    fixed.extend(meter_seats);
-
-    let arc = knob_arc();
-    Self {
-      spots,
-      fixed,
-      shift_knob: knob_parts(shift_knob(), true),
-      selector_knob: knob_parts(selector_knob(), false),
-      small_knob: knob_parts(small_knob(), true),
-      trim_knob: knob_parts(trim_knob(), true),
-      plunger: Arc::new(switch.plunger()),
-      switch,
-      ring_light: Arc::new(ring.segment()),
-      ring,
-      arc_meshes: [Arc::new(arc.seat()), Arc::new(arc.lens())],
-      arc,
-      arcs: Control::ALL.map(|_| None).into(),
-      stop_light: Arc::new(stop.light()),
-      loud_light: Arc::new(parts::led(LOUD_LIGHT_SIZE)),
-      loud: Vec2::new(middle(loud), STRIP_Y),
-      meter_light: Arc::new(meter.segment()),
-      meter,
-      meters,
-      glass: Arc::new(Mesh::cuboid(
-        (-WINDOW / 2.0).extend(0.0),
-        (WINDOW / 2.0).extend(GLASS_UP),
-      )),
-      readouts: Control::ALL.map(|_| None).into(),
-      dimmed,
-      display: envelope_display.expect("a field for the envelope"),
-      shape: None,
-      display_face: display_face.expect("a field for the envelope"),
-      caret: Arc::new(Mesh::cuboid(
-        Vec3::new(-0.6, -READOUT_TALL / 2.0 - 2.0, 0.0),
-        Vec3::new(0.6, READOUT_TALL / 2.0 + 2.0, 0.3),
-      )),
-      screen,
-      screen_face,
-      lines: Arc::new(lines()),
-      shown: None,
     }
   }
+  dimmed
+}
 
-  /// the scene of the panel with each control at its value, in the order of
-  /// [`Control::ALL`], and whatever is being typed, with what each of its objects is.
-  /// `held` is the control held down, and `feed` is what the audio thread last wrote
-  fn scene(
-    &mut self,
-    controls: &[Reading],
-    edit: Option<&Edit>,
-    held: Option<usize>,
-    feed: &[f32],
-  ) -> (Scene, Vec<Option<Target>>) {
-    // the scene owns this frame's objects, so the ones that never move are copied into it
-    let mut drawn = self.fixed.clone();
-    let mut lamps = Vec::new();
-    let envelope_light = if plays_envelope(controls[Control::Mode as usize].value) {
-      1.0
-    } else {
-      DIMMED
-    };
-    for (mesh, at, level) in &self.dimmed {
-      drawn.put(mesh, *at, lit(level * envelope_light), None);
+/// adds the envelope's screen, which shows the shape its controls give it and throws its light
+/// on the panel around it, dimmed while the mode plays no envelope
+fn put_envelope_screen(
+  panel: &mut Panel<Bound>,
+  display: Display,
+  parameters: &[Parameter; Control::ALL.len()],
+) {
+  let screen = display.screen();
+  let shown = panel.screen(screen, display.at);
+  let mode = parameters[Control::Mode as usize];
+  let times = [
+    Control::Attack,
+    Control::Decay,
+    Control::Sustain,
+    Control::Release,
+  ]
+  .map(|control| parameters[control as usize]);
+  panel.layer(
+    shown,
+    move |frame| {
+      let [attack, decay, sustain, release] = times.map(|time| frame.value(time));
+      [attack, decay, sustain, release, envelope_light(frame, mode)]
+    },
+    move |&[attack, decay, sustain, release, light]| {
+      envelope_shape(display, [attack, decay, sustain, release], light)
+    },
+  );
+  let Vec2 { x, y } = display.at;
+  panel.draw(move |frame, drawn| {
+    let light = envelope_light(frame, mode);
+    for lamp in screen.lamps(x, y, CYAN, 0.2 * light) {
+      drawn.lamp(lamp);
     }
-    for (index, (control, spot)) in Control::ALL.into_iter().zip(self.spots).enumerate() {
-      let Vec2 { x, y } = spot.middle();
-      let reading = &controls[index];
-      let target = Some(Target::Control(index));
-      let light = if spot.envelope { envelope_light } else { 1.0 };
-      let knob = match control.kind() {
-        Kind::Shift => {
+  });
+}
+
+/// adds a part for each control, at its spot, each turning its own of `parameters`. returns the
+/// names of the envelope's, which are dimmed with it
+fn put_controls(
+  panel: &mut Panel<Bound>,
+  spots: [Spot; Control::ALL.len()],
+  parameters: &[Parameter; Control::ALL.len()],
+) -> Lights {
+  let mode = parameters[Control::Mode as usize];
+  let ring = shift_ring();
+  let ring_seat = Arc::new(ring.seat());
+  let ring_light = Arc::new(ring.segment());
+  let arc = knob_arc();
+  let arc_meshes = [Arc::new(arc.seat()), Arc::new(arc.lens())];
+  // every selector's lights are the same size, whatever its count of stops
+  let stop = selector_stops(&[]);
+  let stop_seat = Arc::new(stop.seat());
+  let stop_light = Arc::new(stop.light());
+  let mut dimmed = Vec::new();
+  for ((control, spot), &parameter) in Control::ALL.into_iter().zip(spots).zip(parameters) {
+    let kind = control.kind();
+    let at = spot.middle();
+    let Vec2 { x, y } = at;
+    // the window a value shows in is under the control, at its row's windows
+    panel.style.readout_offset = Vec2::new(0.0, spot.row.window - spot.row.middle);
+    match kind {
+      Kind::Shift => {
+        fix(panel, ring.seats(&ring_seat, x, y));
+        // figures outside the ring, each where the knob points at that shift
+        for share in [-1.0, -0.5, 0.0, 0.5, 1.0_f32] {
+          let figure = match share * SHIFT_SEMITONES {
+            0.0 => "0".to_owned(),
+            semitones => format!("{semitones:+}"),
+          };
+          let at = around(at, (share + 1.0) / 2.0, FIGURES_OUT);
+          let figure = lit_legend(&figure, FIGURES_TALL);
+          put(panel, figure, at.extend(0.0), lit(LABEL_LIT));
+        }
+        let follows = control == Control::Formant;
+        let (rest, ring_light) = (control.rest(), Arc::clone(&ring_light));
+        panel.draw(move |frame, drawn| {
           // lit from nothing to the knob's shift, and for the formant more dimly on from there
           // by what formant follow adds to the formants of the voice that started last. a run
           // past either end of the scale stops there, which is as far as the ring shows,
           // though the shifter moves the formants further
-          let followed = match control {
-            Control::Formant => feed[FOLLOW_SLOT] / (2.0 * SHIFT_SEMITONES),
-            _ => 0.0,
+          let followed = if follows {
+            frame.feed()[FOLLOW_SLOT] / (2.0 * SHIFT_SEMITONES)
+          } else {
+            0.0
           };
-          let shift = self.ring.levels([control.rest(), reading.value]);
-          let follow = (self.ring).levels([reading.value, reading.value + followed]);
+          let value = frame.value(parameter);
+          let shift = ring.levels([rest, value]);
+          let follow = ring.levels([value, value + followed]);
           let levels = shift
             .zip(follow)
             .map(|(shift, follow)| shift.max(follow * FOLLOW_LIT));
-          drawn.extend((self.ring).lit(&self.ring_light, x, y, levels, CYAN));
-          &self.shift_knob
-        }
-        Kind::Knob => {
-          let run = [control.rest(), reading.value];
-          let kept = (self.arcs[index].take())
-            .filter(|kept| kept.of == [run[0], run[1], light])
-            .unwrap_or_else(|| Kept {
-              of: [run[0], run[1], light],
-              objects: (self.arc.lights(&self.arc_meshes, x, y, run, CYAN * light)).collect(),
-            });
-          drawn.extend(kept.objects.iter().cloned());
-          self.arcs[index] = Some(kept);
-          &self.small_knob
-        }
-        Kind::Selector { choices, .. } => {
-          let stops = selector_stops(choices);
-          drawn.extend(stops.lights(&self.stop_light, x, y, reading.value, CYAN));
-          &self.selector_knob
-        }
-        Kind::Trim => &self.trim_knob,
-        Kind::Switch => {
-          // a switch that is on stays in and is lit from under it, and throws its light
-          // around it. one that is off is lit barely
-          let on = reading.value > 0.5;
-          let depth = Push::Latching.depth(on, held == Some(index));
-          let level = if on { 1.0 } else { DARK };
-          drawn.place(
-            &self.plunger,
-            self.switch.transform(x, y, depth),
-            self.switch.backlight(CYAN, level),
-            target,
-          );
-          if on {
-            lamps.push(self.switch.plunger.lamp(x, y, CYAN, 0.6));
-          }
-          continue;
-        }
-      };
-      // the strip's knob stands on the strip
-      let lift = if control.kind() == Kind::Trim {
-        STRIP_UP
-      } else {
-        0.0
-      };
-      let transform = Mat4::from_translation(Vec3::Z * lift)
-        * parts::knob_transform(x, y, reading.value, parts::KNOB_SWEEP);
-      for (mesh, material) in knob {
-        drawn.place(mesh, transform, *material, target);
+          drawn.extend(ring.lit(&ring_light, x, y, levels, CYAN));
+        });
+        let knob = shift_knob();
+        let id = panel.knob(parameter, at, knob).readout().id();
+        turn_with(panel, vec![knob_cap(knob)], at, 0.0, parameter, id);
       }
-      if control.kind().has_window() {
-        let edit = edit.filter(|edit| edit.control == index);
-        let Reading { text, unit, .. } = reading;
-        self.readout(&mut drawn, index, spot.window(), (text, unit), edit, light);
+      Kind::Knob => {
+        let (rest, arc_meshes) = (control.rest(), arc_meshes.clone());
+        let envelope = spot.envelope;
+        // the lit arc, kept for as long as it is lit over the same run as brightly
+        let mut kept: Option<([f32; 3], Vec<Object>)> = None;
+        panel.draw(move |frame, drawn| {
+          let value = frame.value(parameter);
+          let light = if envelope {
+            envelope_light(frame, mode)
+          } else {
+            1.0
+          };
+          let of = [rest, value, light];
+          let objects = match kept.take() {
+            Some((was, objects)) if was == of => objects,
+            _ => (arc.lights(&arc_meshes, x, y, [rest, value], CYAN * light)).collect(),
+          };
+          drawn.extend(objects.iter().cloned());
+          kept = Some((of, objects));
+        });
+        let knob = small_knob();
+        let id = panel.knob(parameter, at, knob).readout().id();
+        turn_with(panel, vec![knob_cap(knob)], at, 0.0, parameter, id);
+      }
+      Kind::Selector { choices, printed } => {
+        let stops = selector_stops(choices);
+        fix(panel, stops.seats(&stop_seat, x, y));
+        if printed {
+          for (stop, name) in (0..).zip(choices) {
+            let legend = lit_legend(name, CHOICE_TALL);
+            let at = choice_at(at, stops.turn(stop), name);
+            put(panel, legend, at.extend(0.0), lit(LABEL_LIT));
+          }
+        }
+        let stop_light = Arc::clone(&stop_light);
+        panel.draw(move |frame, drawn| {
+          let value = frame.value(parameter);
+          drawn.extend(stops.lights(&stop_light, x, y, value, CYAN));
+        });
+        let placed = panel.knob(parameter, at, selector_knob());
+        if kind.has_window() {
+          placed.readout();
+        }
+      }
+      Kind::Switch => {
+        panel.switch(parameter, at, switch(), Push::Latching, move |frame| {
+          // a switch that is on is lit from under it and throws its light around it. one that
+          // is off is lit barely
+          let on = frame.value(parameter) > 0.5;
+          Glow {
+            color: CYAN,
+            level: if on { 1.0 } else { DARK },
+            thrown: if on { 0.6 } else { 0.0 },
+          }
+        });
+      }
+      // the strip's knob stands on the strip, which the panel's own knob cannot, and has its
+      // name drawn with the strip
+      Kind::Trim => {
+        let id = panel.control(parameter).id();
+        let knob = trim_knob();
+        let meshes = vec![
+          (knob.body(), knob_body()),
+          knob_cap(knob),
+          (knob.line(), Material::lamp(CYAN)),
+        ];
+        turn_with(panel, meshes, at, STRIP_UP, parameter, id);
+        continue;
       }
     }
+    let name = lit_legend(control.name(), kind.name_tall());
+    let at = Vec3::new(x, spot.row.name, 0.0);
+    if spot.envelope {
+      dimmed.push((Arc::new(name), at, LABEL_LIT));
+    } else {
+      put(panel, name, at, lit(LABEL_LIT));
+    }
+  }
+  dimmed
+}
 
-    let Vec2 { x, y } = SCREEN_AT;
-    let looked = chosen::<Detected>(controls[Control::Detect as usize].value).hz();
-    let shown = (self.shown.take())
-      .filter(|shown| shown.of.0 == feed && shown.of.1 == looked)
-      .unwrap_or_else(|| KeptLayer {
-        of: (feed.to_vec(), looked),
-        layer: Arc::new(spectrum(feed, looked)),
-      });
-    drawn.objects[self.screen_face].picture =
-      vec![Arc::clone(&self.lines), Arc::clone(&shown.layer)];
-    self.shown = Some(shown);
-    lamps.extend(self.screen.lamps(x, y, CYAN, 0.3));
+/// adds meshes that turn with the knob at `middle`, `lift` off the panel, and a spot over all of
+/// them as seen that a press on is on `control`, which the panel's own targets cannot give them
+fn turn_with(
+  panel: &mut Panel<Bound>,
+  meshes: Vec<(Mesh, Material)>,
+  middle: Vec2,
+  lift: f32,
+  parameter: Parameter,
+  control: ControlId,
+) {
+  // a point lies `lean * z` across the picture from where it lies on the panel. the spot is
+  // halfway up the meshes, and reaches as far as any point of them may turn to be seen
+  let heights = (meshes.iter().flat_map(|(mesh, _)| &mesh.vertices))
+    .map(|vertex| vertex.position[2])
+    .fold([f32::MAX, f32::MIN], |[low, high], z| {
+      [low.min(z), high.max(z)]
+    });
+  let up = (heights[0] + heights[1]) / 2.0;
+  let reach = (meshes.iter().flat_map(|(mesh, _)| &mesh.vertices))
+    .map(|vertex| {
+      let [x, y, z] = vertex.position;
+      Vec2::new(x, y).length() + LEAN.length() * (z - up).abs()
+    })
+    .fold(0.0, f32::max);
+  let spot = middle + LEAN * (lift + up);
+  let meshes: Vec<(Arc<Mesh>, Material)> = (meshes.into_iter())
+    .map(|(mesh, material)| (Arc::new(mesh), material))
+    .collect();
+  panel.draw(move |frame, drawn| {
+    let turned = parts::knob_transform(
+      middle.x,
+      middle.y,
+      frame.value(parameter),
+      parts::KNOB_SWEEP,
+    );
+    let transform = Mat4::from_translation(Vec3::Z * lift) * turned;
+    drawn.extend((meshes.iter()).map(|(mesh, material)| object(mesh, transform, *material)));
+    drawn.spot(spot, reach, Target::Control(control.place()));
+  });
+}
 
-    let times = [
-      Control::Attack,
-      Control::Decay,
-      Control::Sustain,
-      Control::Release,
-    ];
-    let [attack, decay, sustain, release] = times.map(|control| controls[control as usize].value);
-    let of = [attack, decay, sustain, release, envelope_light];
-    let display = self.display;
-    let Vec2 { x, y } = display.at;
-    let shape = (self.shape.take())
-      .filter(|shape| shape.of == of)
-      .unwrap_or_else(|| KeptLayer {
-        of,
-        layer: Arc::new(envelope_shape(
-          display,
-          [attack, decay, sustain, release],
-          envelope_light,
-        )),
-      });
-    drawn.objects[self.display_face].picture = vec![Arc::clone(&shape.layer)];
-    self.shape = Some(shape);
-    lamps.extend((display.screen()).lamps(x, y, CYAN, 0.2 * envelope_light));
+/// adds the strip of darker metal between the ears along the bottom, with the parts `strip`
+/// places. the plugin's name is lit over a line of light, light comes through the vents, and the
+/// meters run left to right
+fn put_strip(panel: &mut Panel<Bound>) {
+  let hole = hole();
+  let mut on_strip = |mesh: Mesh, x: f32, y: f32, z: f32, material: Material| {
+    put(panel, mesh, Vec3::new(x, y, z), material);
+  };
+  let strip_wide = WIDTH - 2.0 * EAR - 8.0;
+  let slab = parts::chamfered_slab(strip_wide, STRIP_TALL, STRIP_UP, 1.2, 4.0);
+  on_strip(
+    slab,
+    WIDTH / 2.0,
+    STRIP_Y,
+    0.0,
+    Material::brushed(STRIP_METAL),
+  );
+  let vent = vent();
+  let Strip {
+    in_meter,
+    in_name,
+    in_vent,
+    logo,
+    out_vent,
+    out_name,
+    out_meter,
+    mix_name,
+    loud,
+    ..
+  } = strip();
+  let name = slanted(lit_legend("CANWETALK", 13.0), 0.2);
+  on_strip(name, middle(logo), STRIP_Y - 2.0, STRIP_UP, lit(1.0));
+  let underline = [
+    Vec2::new(logo[0], STRIP_Y + 9.5),
+    Vec2::new(logo[1] - 4.0, STRIP_Y + 9.5),
+  ];
+  let seat = parts::light_line_seat(&underline, 0.9, 0.5);
+  on_strip(seat, 0.0, 0.0, STRIP_UP, hole);
+  let line = parts::light_line(&underline, 0.9);
+  on_strip(line, 0.0, 0.0, STRIP_UP, lit(0.7));
+  for span in [in_vent, out_vent] {
+    on_strip(vent.slots(), middle(span), STRIP_Y, STRIP_UP, hole);
+    on_strip(vent.holes(), middle(span), STRIP_Y, STRIP_UP, lit(0.55));
+  }
+  let names = (METER_NAMES.into_iter().zip([in_name, out_name]))
+    .map(|(name, span)| (name, span, STRIP_LETTERS))
+    .chain([(Control::Mix.name(), mix_name, Kind::Trim.name_tall())]);
+  for (name, span, tall) in names {
+    let legend = lit_legend(name, tall);
+    on_strip(legend, middle(span), STRIP_Y, STRIP_UP, lit(LABEL_LIT));
+  }
+  let loud = Vec2::new(middle(loud), STRIP_Y);
+  let seat = parts::led_seat(LOUD_LIGHT_SIZE);
+  on_strip(seat, loud.x, loud.y, STRIP_UP, hole);
 
-    let levels = [INPUT_LEVEL, OUTPUT_LEVEL].map(|slot| meter_level(feed[slot]));
-    for (place, level) in self.meters.iter().zip(levels) {
-      let lights = (self.meter).lights(&self.meter_light, 0.0, 0.0, level, None);
+  // each meter lies on its side on the strip, from its quiet end, and throws no light
+  let meter = meter();
+  let meter_seat = Arc::new(meter.seat());
+  let meter_light = Arc::new(meter.segment());
+  let meters = [in_meter, out_meter].map(|span| {
+    Mat4::from_translation(Vec3::new(span[0], STRIP_Y, STRIP_UP)) * Mat4::from_rotation_z(FRAC_PI_2)
+  });
+  for place in meters {
+    let seats = meter.seats(&meter_seat, 0.0, 0.0);
+    fix(
+      panel,
+      seats.map(|seat| Object {
+        transform: place * seat.transform,
+        ..seat
+      }),
+    );
+  }
+  let loud_light = Arc::new(parts::led(LOUD_LIGHT_SIZE));
+  panel.draw(move |frame, drawn| {
+    let levels = [INPUT_LEVEL, OUTPUT_LEVEL].map(|slot| meter_level(frame.feed()[slot]));
+    for (place, level) in meters.iter().zip(levels) {
+      let lights = meter.lights(&meter_light, 0.0, 0.0, level, None);
       drawn.extend(lights.map(|light| Object {
         transform: *place * light.transform,
         ..light
       }));
     }
     // the light is as bright as the output is loud
-    let [_, loud] = levels;
-    drawn.put(
-      &self.loud_light,
-      self.loud.extend(STRIP_UP),
-      parts::led_material(CYAN, loud, LOUD_LIGHT_SIZE),
-      None,
-    );
-    let over = self.loud.extend(STRIP_UP + LOUD_LIGHT_SIZE);
-    lamps.push(parts::led_lamp(
+    let [_, loud_level] = levels;
+    let material = parts::led_material(CYAN, loud_level, LOUD_LIGHT_SIZE);
+    let lifted = Mat4::from_translation(loud.extend(STRIP_UP));
+    drawn.extend([object(&loud_light, lifted, material)]);
+    let over = loud.extend(STRIP_UP + LOUD_LIGHT_SIZE);
+    drawn.lamp(parts::led_lamp(
       over,
       CYAN,
-      loud,
+      loud_level,
       LOUD_LIGHT_SIZE,
       LOUD_LIGHT_SIZE * 5.0,
     ));
-    let scene = Scene {
-      size: Vec2::new(WIDTH, HEIGHT),
-      heights: [-8.0, 48.0],
-      lean: LEAN,
-      // under a dim wide light, which leaves what glows to show
-      light: Light {
-        color: Vec3::splat(0.6),
-        softness: 3.0,
-        ..Light::default()
-      },
-      look: Look {
-        soften: 0.2,
-        vignette: 0.4,
-        bloom: 0.6,
-        bloom_radius: 10.0,
-        ..Look::default()
-      },
-      objects: drawn.objects,
-      lamps,
-    };
-    (scene, drawn.targets)
-  }
-
-  /// a control's window: smoked glass sunk in the panel, with its value and unit lit on it at
-  /// `light` of their full light.
-  /// while the value is typed the glass is lit too and shows what has been typed, with an
-  /// amber caret in it or, for as long as all of it is selected, dark on an amber block
-  fn readout(
-    &mut self,
-    drawn: &mut Drawn,
-    index: usize,
-    at: Vec3,
-    (figures, unit): (&str, &str),
-    edit: Option<&Edit>,
-    light: f32,
-  ) {
-    let target = Some(Target::Readout(index));
-    // smoked glass, a dimmer mirror than clear
-    let glass = Material {
-      clearcoat: 0.4,
-      ..Material::pane(FACE)
-    };
-    let glass = match edit {
-      Some(_) => glass.lit(CYAN * 0.4, 0.3, 0.0),
-      None => glass,
-    };
-    drawn.put(&self.glass, at, glass, target);
-
-    let selected = edit.map_or(0..0, Edit::selected);
-    let lettering = (self.readouts[index].take())
-      .filter(|shown| shown.of.0 == figures && shown.of.1 == unit && shown.of.2 == selected)
-      .unwrap_or_else(|| Lettering::new(figures, unit, selected));
-    let figure_light = Material::lamp(CYAN * light);
-    let typing = Material::lamp(AMBER);
-    let on_glass = at + Vec3::Z * GLASS_UP;
-    let figures_at = on_glass + Vec3::X * lettering.figures_at;
-    drawn.put(&lettering.figures, figures_at, figure_light, target);
-    if let Some((figures, block, across)) = &lettering.selected {
-      drawn.put(block, figures_at + Vec3::X * *across, typing, target);
-      let ink = Material::matte(Vec3::ZERO);
-      drawn.put(figures, figures_at + Vec3::Z * 0.15, ink, target);
-    }
-    if let Some((unit, unit_at)) = &lettering.unit {
-      drawn.put(unit, on_glass + unit_at.extend(0.0), figure_light, target);
-    }
-    if let Some(edit) = edit {
-      let across = stroke::gap(edit.text.chars().count(), edit.caret, READOUT_TALL);
-      drawn.put(&self.caret, figures_at + Vec3::X * across, typing, target);
-    }
-    self.readouts[index] = Some(lettering);
-  }
+  });
 }
 
 /// the menu and the grip of the window, in the panel's colors
-pub(super) fn furniture() -> (MenuLook, GripLook) {
+fn furniture() -> (MenuLook, GripLook) {
   let mut menu = MenuLook::default();
   menu.ground = [0.05, 0.055, 0.06, 0.97];
   menu.line = [0.1, 0.4, 0.48, 1.0];
@@ -1764,60 +1578,10 @@ fn spectrum(feed: &[f32], [lowest, highest]: [f32; 2]) -> Flat {
   flat
 }
 
-/// the panel as potpot draws it, and what each object of the scene last laid out is
-pub struct Panel {
-  renderer: Renderer,
-  /// what each object of the scene last laid out is, in the scene's order
-  targets: Vec<Option<Target>>,
-  front: Front,
-}
-
-impl Panel {
-  pub(super) fn new(gpu: &Gpu) -> Self {
-    Self {
-      renderer: Renderer::new(gpu.device, gpu.format),
-      targets: Vec::new(),
-      front: Front::new(),
-    }
-  }
-}
-
-impl Skin for Panel {
-  fn prepare(&mut self, gpu: &Gpu, view: &View, _over: &mut Flat) {
-    let (scene, targets) = (self.front).scene(view.controls, view.edit, view.held, view.feed);
-    (self.renderer).prepare(gpu.device, gpu.queue, &scene, view.pixels);
-    self.targets = targets;
-  }
-
-  fn draw(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, place: [u32; 4]) {
-    let [x, y, width, height] = place.map(|side| side as f32);
-    let on = Place {
-      x,
-      y,
-      width,
-      height,
-    };
-    self.renderer.render(encoder, target, on, place);
-  }
-
-  fn changed(&self) -> Option<&[[u32; 4]]> {
-    self.renderer.changed()
-  }
-
-  fn settled(&self) -> bool {
-    self.renderer.settled()
-  }
-
-  fn target_at(&self, at: [f32; 2]) -> Option<Target> {
-    let object = self.renderer.pick(at.into())?;
-    self.targets[object]
-  }
-}
-
 #[cfg(test)]
 mod tests {
   use potpot_controls::flat::Shape;
-  use potpot_controls::interaction::{Control as Handled, Dial, Interaction, Readout};
+  use potpot_controls::interaction::Touch;
 
   use nice_plug::prelude::Param;
 
@@ -1839,19 +1603,13 @@ mod tests {
       ("1/16T", ""),
       ("-12.5", ""),
     ] {
-      let lettering = Lettering::new(figures, unit, 0..0);
-      // the furthest any stroke reaches from the window's middle
-      let reach = |mesh: &Mesh, at: f32| -> f32 {
-        (mesh.vertices.iter())
-          .map(|vertex| (vertex.position[0] + at).abs())
-          .fold(0.0, f32::max)
-      };
-      let unit_reach = (lettering.unit.as_ref()).map_or(0.0, |(mesh, at)| reach(mesh, at.x));
-      let widest = reach(&lettering.figures, lettering.figures_at).max(unit_reach);
-      assert!(
-        widest <= WINDOW.x / 2.0 - 1.0,
-        "{figures}{unit} reaches {widest}"
-      );
+      // the value is written after its figures, centered in the window. the furthest any
+      // stroke's middle reaches from the window's middle, with a point for half its weight
+      let written = format!("{figures}{unit}");
+      let widest = (stroke::lines(&written, READOUT_TALL).iter().flatten())
+        .map(|[x, _]| x.abs())
+        .fold(0.0, f32::max);
+      assert!(widest <= WINDOW.x / 2.0 - 1.0, "{written} reaches {widest}");
     }
     assert!(stroke::width(READOUT_LETTERS, READOUT_TALL) <= WINDOW.x - 4.0);
     assert!(READOUT_LETTERS >= "-12.5 st".len());
@@ -1910,47 +1668,39 @@ mod tests {
     }
   }
 
-  /// the scene with every control halfway, nothing typed and a pitch on the screen
-  fn scene(front: &mut Front) -> (Scene, Vec<Option<Target>>) {
-    let count = Control::ALL.len();
-    let dials = (0..count)
-      .map(|_| Dial::linear([0.0, 1.0], 0.5, None, 2, ""))
-      .collect();
-    let handled = (0..count).map(|control| Handled::new(control, Readout::new(4)));
-    let panel = Interaction::new(dials, handled.collect(), [WIDTH, HEIGHT], [1.0, 1.0]);
-    let mut feed = vec![FLOOR_DB; SLOTS];
-    feed[PITCH_SLOT] = 220.0;
-    front.scene(&panel.readings(&vec![0.5; count]), None, None, &feed)
-  }
-
+  /// each control turns its own parameter the way its part is drawn: the shifts by whole
+  /// semitones, the switches staying in while on, and every window with room for the longest
+  /// value. the editor builds the panel again for each window it opens, which has to wire it the
+  /// same way
   #[test]
-  fn every_control_and_window_is_picked_where_it_is_drawn() {
-    let mut front = Front::new();
-    let (scene, targets) = scene(&mut front);
-    let picked = |at: Vec2| scene.pick(at).and_then(|object| targets[object]);
-    for (index, (control, spot)) in Control::ALL.into_iter().zip(front.spots).enumerate() {
-      // the middle of a knob or a switch and a little off it each way, which its top is seen
-      // leaned from
-      for off in [Vec2::ZERO, Vec2::X * 6.0, -Vec2::X * 6.0, Vec2::Y * 6.0] {
-        let at = spot.middle() + off;
-        assert_eq!(
-          picked(at),
-          Some(Target::Control(index)),
-          "{control:?} at {at}"
-        );
+  fn every_build_wires_each_control_to_its_own_parameter_as_it_is_drawn() {
+    let params = CanWeTalkParams::default();
+    let (_, bound, wired, _) = build(&params, Feed::new(SLOTS)).into_parts();
+    assert_eq!(bound.len(), Control::ALL.len());
+    assert_eq!(wired.len(), Control::ALL.len());
+    // the parameters are added in the order of the controls, so a control's is at its place
+    for (place, control) in Control::ALL.into_iter().enumerate() {
+      let mut turning = wired.iter().filter(|wired| wired.parameter == place);
+      let turned = turning.next().expect("a control turns each parameter");
+      assert!(turning.next().is_none(), "{control:?} is turned twice");
+      let touch = match control.kind() {
+        Kind::Switch => Touch::Press(Push::Latching),
+        Kind::Shift | Kind::Knob | Kind::Selector { .. } | Kind::Trim => Touch::Turn,
+      };
+      assert_eq!(turned.touch, touch, "{control:?}");
+      assert_eq!(turned.readout.room, READOUT_LETTERS, "{control:?}");
+      if let Control::Pitch | Control::Formant | Control::SlideFormant = control {
+        assert_eq!(bound[place].step, Some(1.0), "{control:?}");
       }
-      // the window, its glass and its rim
-      if control.kind().has_window() {
-        let at = spot.window().truncate();
-        let rim = WINDOW.x / 2.0 + WINDOW_FRAME / 4.0;
-        for off in [0.0, WINDOW.x / 2.0 - 2.0, rim, -rim] {
-          assert_eq!(
-            picked(at + Vec2::X * off),
-            Some(Target::Readout(index)),
-            "{control:?} {off} across its window"
-          );
-        }
-      }
+    }
+
+    let (_, again, rewired, _) = build(&params, Feed::new(SLOTS)).into_parts();
+    assert_eq!((again.len(), rewired.len()), (bound.len(), wired.len()));
+    for (wired, rewired) in wired.iter().zip(&rewired) {
+      assert_eq!(wired.parameter, rewired.parameter);
+      assert_eq!(wired.touch, rewired.touch);
+      assert_eq!(wired.page, rewired.page);
+      assert_eq!(wired.feel.drag, rewired.feel.drag);
     }
   }
 
