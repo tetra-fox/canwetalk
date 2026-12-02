@@ -1397,7 +1397,7 @@ impl Front {
     // the scene owns this frame's objects, so the ones that never move are copied into it
     let mut drawn = self.fixed.clone();
     let mut lamps = Vec::new();
-    let envelope_light = if plays_envelope(&controls[Control::Mode as usize]) {
+    let envelope_light = if plays_envelope(controls[Control::Mode as usize].value) {
       1.0
     } else {
       DIMMED
@@ -1483,7 +1483,7 @@ impl Front {
     }
 
     let Vec2 { x, y } = SCREEN_AT;
-    let looked = chosen::<Detected>(&controls[Control::Detect as usize]).hz();
+    let looked = chosen::<Detected>(controls[Control::Detect as usize].value).hz();
     let shown = (self.shown.take())
       .filter(|shown| shown.of.0 == feed && shown.of.1 == looked)
       .unwrap_or_else(|| KeptLayer {
@@ -1638,15 +1638,15 @@ fn screen_glass() -> Material {
   }
 }
 
-/// whether the mode a reading of the mode's control is at plays notes through the envelope
-fn plays_envelope(mode: &Reading) -> bool {
-  chosen::<Mode>(mode).is_gated()
+/// whether the mode's parameter at `value` of its turn plays notes through the envelope
+fn plays_envelope(value: f32) -> bool {
+  chosen::<Mode>(value).is_gated()
 }
 
-/// the choice a reading of a selector is at
-fn chosen<E: Enum>(reading: &Reading) -> E {
+/// the choice a selector's parameter is at, `value` of its turn
+fn chosen<E: Enum>(value: f32) -> E {
   let last = E::variants().len() - 1;
-  E::from_index((reading.value * last as f32).round() as usize)
+  E::from_index((value * last as f32).round() as usize)
 }
 
 /// the envelope's shape on its screen, lit at `light` of its full light.
@@ -1819,7 +1819,7 @@ mod tests {
   use potpot_controls::flat::Shape;
   use potpot_controls::interaction::{Control as Handled, Dial, Interaction, Readout};
 
-  use nice_plug::prelude::{EnumParam, Param};
+  use nice_plug::prelude::Param;
 
   use super::*;
   use crate::params::CanWeTalkParams;
@@ -1892,32 +1892,21 @@ mod tests {
     assert_eq!(pitch_lines, 2);
   }
 
-  /// the reading a selector shows with the host's own parameter at `choice`
-  fn reading_of<E: Enum + PartialEq>(param: &EnumParam<E>, choice: E) -> Reading {
-    let dials = vec![Dial::linear([0.0, 1.0], 0.5, None, 2, "")];
-    let handled = vec![Handled::new(0, Readout::new(4))];
-    let panel = Interaction::new(dials, handled, [WIDTH, HEIGHT], [1.0, 1.0]);
-    let mut readings = panel.readings(&[param.preview_normalized(choice)]);
-    readings.pop().expect("a reading for the one control")
-  }
-
   /// the screen's range and the envelope's dimming follow the choice the host has set
   #[test]
   fn a_selector_reads_back_the_choice_its_parameter_is_at() {
     let params = CanWeTalkParams::default();
     for index in 0..Detected::variants().len() {
       let range = Detected::from_index(index);
-      assert_eq!(
-        chosen::<Detected>(&reading_of(&params.detect, range)),
-        range
-      );
+      let value = params.detect.preview_normalized(range);
+      assert_eq!(chosen::<Detected>(value), range);
     }
     for index in 0..Mode::variants().len() {
       let mode = Mode::from_index(index);
-      let reading = reading_of(&params.notes.mode, mode);
-      assert_eq!(chosen::<Mode>(&reading), mode);
+      let value = params.notes.mode.preview_normalized(mode);
+      assert_eq!(chosen::<Mode>(value), mode);
       let gated = matches!(mode, Mode::MonoGate | Mode::PolyGate);
-      assert_eq!(plays_envelope(&reading), gated, "{mode:?}");
+      assert_eq!(plays_envelope(value), gated, "{mode:?}");
     }
   }
 
