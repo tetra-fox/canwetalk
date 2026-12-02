@@ -554,9 +554,9 @@ impl Detector {
       .copied()
   }
 
-  /// `lag` moved to the vertex of the parabola through its score and its neighbours'.
-  /// `scored` is what tracking scored, which has the neighbours unless a look took up
-  /// another lag
+  /// `lag` moved to the vertex of the parabola through its score and its neighbours', if it
+  /// scores no worse than either. `scored` is what tracking scored, which has the neighbours
+  /// unless a look took up another lag
   fn refined(&self, lag: usize, score: f32, scored: Option<Scored>) -> f32 {
     let [below, above] = match scored {
       Some((first, scores)) if first < lag && lag + 1 < first + LANES => {
@@ -567,8 +567,10 @@ impl Detector {
         [below, above]
       }
     };
+    // a lag on a slope has its peak past a neighbour, where a nearly flat parabola puts the
+    // vertex any distance off, even below zero. a peak keeps it within half a sample
     let curvature = below - 2.0 * score + above;
-    let offset = if curvature < 0.0 {
+    let offset = if score >= below && score >= above && curvature < 0.0 {
       0.5 * (below - above) / curvature
     } else {
       0.0
@@ -633,6 +635,22 @@ mod tests {
         assert!(score == alone(lag), "a lag of {lag} scored from {first}");
       }
     }
+  }
+
+  /// the best of the lags tracking scores can be the last of them, with a better one past it.
+  /// it is no peak, and moving it to the vertex of a nearly flat parabola there would give a
+  /// period anywhere, even below zero
+  #[test]
+  fn a_lag_on_a_slope_is_not_moved() {
+    let detector = Detector::new(RATE, Range::Mid);
+    let lag = 100;
+    let mut scores = [0.0; LANES];
+    scores[..3].copy_from_slice(&[1.0, 0.95, 0.8999]);
+    let refined = detector.refined(lag, 0.95, Some((lag - 1, scores)));
+    assert!(
+      (refined - lag as f32).abs() <= 0.5,
+      "{lag} moved to {refined}"
+    );
   }
 
   #[test]
