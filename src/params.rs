@@ -61,8 +61,8 @@ struct VibratoClock {
   step: f64,
   /// beats in a cycle
   cycle_beats: f64,
-  /// the host's position in beats at the block's first sample, and the beats it moves on
-  /// each sample. only while the vibrato is synced and the host plays
+  /// the host's position in beats at the input the block's first sample hears, and the beats
+  /// it moves on each sample. only while the vibrato is synced and the host plays
   position: Option<(f64, f64)>,
 }
 
@@ -224,13 +224,20 @@ impl Default for CanWeTalkParams {
 }
 
 impl CanWeTalkParams {
-  /// reads the controls that are not smoothed, once for a block
-  pub(crate) fn block(&self, transport: &Transport, sample_rate: f32, mono: bool) -> Block {
+  /// reads the controls that are not smoothed, once for a block whose effect hears the input
+  /// `latency` samples late
+  pub(crate) fn block(
+    &self,
+    transport: &Transport,
+    sample_rate: f32,
+    mono: bool,
+    latency: usize,
+  ) -> Block {
     Block {
       mono,
       detect: self.detect.value(),
       anchor: self.anchor.value(),
-      vibrato: self.vibrato.clock(transport, sample_rate),
+      vibrato: self.vibrato.clock(transport, sample_rate, latency),
     }
   }
 
@@ -328,8 +335,9 @@ impl Default for VibratoParams {
 
 impl VibratoParams {
   /// synced, the vibrato takes its rate from the tempo, and while the host plays its phase
-  /// from the position too, so a cycle starts on each division of the bar
-  fn clock(&self, transport: &Transport, sample_rate: f32) -> VibratoClock {
+  /// from the position of the input heard too, so a cycle starts on each division of the bar
+  /// where the host lines the output up, `latency` samples before it plays it
+  fn clock(&self, transport: &Transport, sample_rate: f32, latency: usize) -> VibratoClock {
     let cycle_beats = self.division.value().beats();
     let beats_per_sample = (transport.tempo)
       .filter(|_| self.sync.value())
@@ -343,7 +351,8 @@ impl VibratoParams {
       position: transport
         .pos_beats()
         .filter(|_| transport.playing)
-        .zip(beats_per_sample),
+        .zip(beats_per_sample)
+        .map(|(start, per_sample)| (start - latency as f64 * per_sample, per_sample)),
     }
   }
 
@@ -425,5 +434,42 @@ impl ExpressionParams {
       pressure_level: f64::from(self.pressure_level.smoothed.next()),
       slide_formant: f64::from(self.slide_formant.smoothed.next() / 12.0),
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// synced to a playing host, a frame of input moves the vibrato to the same phase whether
+  /// the effect hears it late or live
+  #[test]
+  fn the_synced_vibrato_is_in_phase_with_the_input_heard() {
+    let rate = 48_000.0;
+    let tempo = 120.0;
+    let params = CanWeTalkParams::default();
+    // SAFETY: the control is in `params`, which lives to the end of the test
+    unsafe {
+      params
+        .vibrato
+        .sync
+        .as_ptr()
+        ._internal_set_normalized_value(1.0)
+    };
+    // the vibrato's phase for the sample `index` into a block that starts at `start`
+    let phase = |start: usize, latency: usize, index: usize| {
+      let mut transport = Transport::new(rate);
+      transport.tempo = Some(tempo);
+      transport.playing = true;
+      transport.pos_beats = Some(start as f64 / f64::from(rate) / 60.0 * tempo);
+      let block = params.block(&transport, rate, false, latency);
+      let phase = params.vibrato.next(&block.vibrato, index).phase;
+      phase.expect("synced to a playing host").rem_euclid(1.0)
+    };
+    let latency = 960;
+    let (start, index) = (10_000, 100);
+    let late = phase(start, latency, index);
+    let live = phase(start - latency, 0, index);
+    assert!((late - live).abs() < 1e-9, "{late} late, {live} live");
   }
 }

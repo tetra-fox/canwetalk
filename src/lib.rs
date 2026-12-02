@@ -178,14 +178,11 @@ impl Plugin for CanWeTalk {
     _aux: &mut AuxiliaryBuffers,
     context: &mut impl ProcessContext<Self>,
   ) -> ProcessStatus {
-    let mono = buffer.channels() == 1;
-    let block = self
-      .params
-      .block(context.transport(), self.sample_rate, mono);
-
     let was = self.shifter.latency();
     self.shifter.set_live(self.params.live.value());
     let latency = self.shifter.latency();
+    let mono = buffer.channels() == 1;
+    let block = (self.params).block(context.transport(), self.sample_rate, mono, latency);
     // the wrapper tells the host only when this is not what it told it last
     context.set_latency_samples(latency as u32);
     if latency < was {
@@ -1057,7 +1054,7 @@ mod tests {
     ("glide between notes only", 0x8153e9c57a617de7),
     ("expression", 0xd2f243413bced4a2),
     ("vibrato", 0xc020bd39917265dc),
-    ("vibrato by the tempo", 0x68c0dff06732d53c),
+    ("vibrato by the tempo", 0xc17d1eb57a501627),
     ("vibrato by the tempo of a stopped host", 0x04fce4ab1ec0d3a5),
     ("effects", 0x4c461c41c997f163),
     ("effects mono", 0xfe13b99671b18ef9),
