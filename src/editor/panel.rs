@@ -12,6 +12,7 @@ use potpot_controls::flat::{Color, Dashes, Flat};
 use potpot_controls::furniture::{GripLook, MenuLook};
 use potpot_controls::interaction::{Edit, Push, Reading, Target};
 use potpot_controls::layout::{Pack, middle, pack};
+use potpot_controls::plot::{Chart, Plot};
 use potpot_controls::stroke;
 use potpot_window::{Gpu, Skin, View, wgpu};
 
@@ -22,8 +23,8 @@ use crate::notes::Mode;
 use crate::params::SHIFT_SEMITONES;
 use crate::pitch::Range as Detected;
 use crate::spectrum::{
-  BANDS, FLOOR_DB, FOLLOW_SLOT, HERTZ, HERTZ_ENDS, INPUT_BANDS, INPUT_LEVEL, OUTPUT_BANDS,
-  OUTPUT_LEVEL, PITCH_SLOT, VOICE_SLOTS,
+  BANDS, FLOOR_DB, FOLLOW_SLOT, HERTZ, INPUT_BANDS, INPUT_LEVEL, OUTPUT_BANDS, OUTPUT_LEVEL,
+  PITCH_SLOT, VOICE_SLOTS,
 };
 
 pub(super) const WIDTH: f32 = 936.0;
@@ -140,21 +141,26 @@ const SCREEN_AT: Vec2 = Vec2::new(RIGHT - SCREEN_CLEAR - SCREEN_SIZE.x / 2.0, 10
 const SCREEN_SIZE: Vec2 = Vec2::new(352.0, 136.0);
 /// the room kept clear across the panel at each side of the screen's face, in its field
 const SCREEN_CLEAR: f32 = 14.0;
-/// the room on the screen the spectrum is drawn in, from its top left corner to its bottom
-/// right, and the middle of the column beside it that the note is written in
-const PLOT: [Vec2; 2] = [
-  Vec2::new(
-    SCREEN_AT.x - SCREEN_SIZE.x / 2.0 + 8.0,
-    SCREEN_AT.y - SCREEN_SIZE.y / 2.0 + 8.0,
-  ),
-  Vec2::new(
-    SCREEN_AT.x + SCREEN_SIZE.x / 2.0 - 84.0,
-    SCREEN_AT.y + SCREEN_SIZE.y / 2.0 - 14.0,
-  ),
-];
+/// the spectrum on the screen: the room it is drawn in, from its top left corner to its bottom
+/// right, across the frequencies and up the levels. the middle of the column beside it is where
+/// the note is written
+const SPECTRUM: Chart = Chart {
+  plot: Plot {
+    min: [
+      SCREEN_AT.x - SCREEN_SIZE.x / 2.0 + 8.0,
+      SCREEN_AT.y - SCREEN_SIZE.y / 2.0 + 8.0,
+    ],
+    max: [
+      SCREEN_AT.x + SCREEN_SIZE.x / 2.0 - 84.0,
+      SCREEN_AT.y + SCREEN_SIZE.y / 2.0 - 14.0,
+    ],
+  },
+  across: HERTZ,
+  up: LEVELS,
+};
 const NOTE_X: f32 = SCREEN_AT.x + SCREEN_SIZE.x / 2.0 - 40.0;
 /// where across the panel the line is that sets the note's column apart
-const NOTE_LINE: f32 = PLOT[1].x + 6.0;
+const NOTE_LINE: f32 = SPECTRUM.plot.max[0] + 6.0;
 /// how tall the input's note is written, and the notes the voices make
 const NOTE_TALL: f32 = 13.0;
 const MADE_TALL: f32 = 10.0;
@@ -1673,30 +1679,14 @@ fn envelope_shape(
   flat
 }
 
-/// the point of the panel at a place in the plot: a part of the way across it and a part of
-/// the way up
-fn plotted([across, up]: [f32; 2]) -> [f32; 2] {
-  let [min, max] = PLOT;
-  [
-    min.x + across * (max.x - min.x),
-    max.y - up * (max.y - min.y),
-  ]
-}
-
 /// the lines of the plot across and up it that the screen's spectrum is drawn over, the names of
 /// the frequencies under them, and the line that sets the note's column apart
 fn lines() -> Flat {
   let mut flat = Flat::default();
-  for hz in HERTZ_LINES {
-    let across = HERTZ.turn(hz);
-    flat.line(plotted([across, 0.0]), plotted([across, 1.0]), 1.0, GRID);
-  }
-  for level in LEVEL_LINES {
-    let up = LEVELS.turn(level);
-    flat.line(plotted([0.0, up]), plotted([1.0, up]), 1.0, GRID);
-  }
+  SPECTRUM.lines(&mut flat, &HERTZ_LINES, &LEVEL_LINES, GRID);
+  // centered under their lines, which `Chart::names` sets beside them
   for (hz, name) in HERTZ_NAMES {
-    let [x, y] = plotted([HERTZ.turn(hz), 0.0]);
+    let [x, y] = SPECTRUM.at([hz, FLOOR_DB]);
     flat.centered(name, [x, y + 7.0], 5.0, 1.0, LABELS);
   }
   let half = SCREEN_SIZE.y / 2.0 - 10.0;
@@ -1717,45 +1707,32 @@ fn spectrum(feed: &[f32], [lowest, highest]: [f32; 2]) -> Flat {
     (feed[first..first + BANDS].iter().enumerate())
       .map(|(band, level)| {
         let across = (band as f32 + 0.5) / BANDS as f32;
-        plotted([across, LEVELS.turn(*level)])
+        SPECTRUM.plot.at([across, LEVELS.turn(*level)])
       })
       .collect()
   };
   let heard = curve(INPUT_BANDS);
-  flat.area(&heard, PLOT[1].y, FILL);
+  SPECTRUM.plot.fill(&mut flat, &heard, FILL);
   // the range of pitches detection looks for, from `lowest` to `highest` hertz, under clear
   // amber that tints the lines and the fill, with a dashed line up at each end of it from the
   // foot of the plot, under the curves
-  let [low, high] = [HERTZ.turn(lowest), HERTZ.turn(highest)];
-  flat.rect(plotted([low, 1.0]), plotted([high, 0.0]), RANGE_TINT);
-  for across in [low, high] {
-    let line = [plotted([across, 0.0]), plotted([across, 1.0])];
-    flat.dashed(&line, 1.0, RANGE_DASH, RANGE_EDGE);
-  }
+  let range = [lowest, highest];
+  SPECTRUM.range(&mut flat, range, RANGE_TINT, RANGE_DASH, RANGE_EDGE);
   flat.curve(&heard, 1.5, EDGE);
   // the output is an edge alone over the input's, which leaves the input's fill to show
   flat.curve(&curve(OUTPUT_BANDS), 1.2, MADE);
   // a pitch past either end of the plot has no line, which the axis would draw at that end,
   // and is still named beside it
-  let up = |flat: &mut Flat, hz: f32, color: Color| {
-    let [lowest, highest] = HERTZ_ENDS;
-    if (lowest..=highest).contains(&hz) {
-      let across = HERTZ.turn(hz);
-      flat.line(plotted([across, 0.0]), plotted([across, 1.0]), 1.0, color);
-    }
-  };
   let made: Vec<f32> = (feed[VOICE_SLOTS].iter().copied())
     .filter(|&hz| hz > 0.0)
     .collect();
-  for &hz in &made {
-    up(&mut flat, hz, MADE_PITCH);
-  }
+  SPECTRUM.lines(&mut flat, &made, &[], MADE_PITCH);
 
   // the column beside the plot: the input's note over the notes the voices make
   flat.centered("IN", [NOTE_X, SCREEN_AT.y - 56.0], 5.0, 1.0, LABELS);
   let hz = feed[PITCH_SLOT];
   if hz > 0.0 {
-    up(&mut flat, hz, PITCH);
+    SPECTRUM.lines(&mut flat, &[hz], &[], PITCH);
     let (name, cents) = note::nearest(hz);
     flat.centered(&name, [NOTE_X, SCREEN_AT.y - 42.0], NOTE_TALL, 2.2, EDGE);
     let cents = format!("{cents:+} CT");
@@ -1905,9 +1882,9 @@ mod tests {
       } = shape
       {
         for [x, _] in [from, to] {
-          assert!((PLOT[0].x..=edge).contains(x), "a line at {x}");
+          assert!((SPECTRUM.plot.min[0]..=edge).contains(x), "a line at {x}");
         }
-        let up = from[1] == PLOT[1].y && to[1] == PLOT[0].y;
+        let up = from[1] == SPECTRUM.plot.max[1] && to[1] == SPECTRUM.plot.min[1];
         pitch_lines += usize::from(up && [PITCH, MADE_PITCH].contains(color));
       }
     }
