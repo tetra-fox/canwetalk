@@ -355,6 +355,7 @@ dependencies = [
  "png",
  "potpot",
  "potpot-controls",
+ "potpot-panel",
  "potpot-window",
  "realfft",
 ]
@@ -1881,6 +1882,16 @@ dependencies = [
 name = "potpot-controls"
 version = "0.1.0"
 source = "git+https://github.com/tetra-fox/potpot?branch=main#12e7d0323790a73061dfc9a31f9b7b7bc59c6e8f"
+
+[[package]]
+name = "potpot-panel"
+version = "0.1.0"
+source = "git+https://github.com/tetra-fox/potpot?branch=main#12e7d0323790a73061dfc9a31f9b7b7bc59c6e8f"
+dependencies = [
+ "nice-plug",
+ "potpot",
+ "potpot-window",
+]
 
 [[package]]
 name = "potpot-window"
