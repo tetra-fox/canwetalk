@@ -1406,4 +1406,57 @@ mod tests {
       );
     }
   }
+
+  /// the samples from `from` in `output` to the first that is not silence
+  fn silent_for(output: &[[f32; 2]], from: usize) -> Option<usize> {
+    output[from..].iter().position(|frame| frame != &[0.0; 2])
+  }
+
+  /// a note still waiting to be played with its input when live goes on is played as it goes
+  /// on, since that input is skipped over, as soon as one played then would be
+  #[test]
+  fn going_live_plays_the_notes_waiting() {
+    let take = |played: usize, set: Vec<(usize, &'static str, f32)>| Take {
+      played: vec![on(played, 0, 57)],
+      set: [vec![(0, "midi", 3.0), (0, "attack", 0.0)], set].concat(),
+      ..Take::new(RATE, tone(RATE as usize / 2))
+    };
+    let going = take(295, vec![(300, "live", 1.0)]);
+    let (_, output, told) = run_telling_latency(&going, &[512]);
+    assert_eq!(told, Some(0));
+    let live = going.sample(300);
+    let (_, always, _) = run_telling_latency(&take(300, vec![(0, "live", 1.0)]), &[512]);
+    // the take's first sample is played in the mode a new plugin has, and the voice that
+    // follows the input there is released over the first 100 ms
+    let quiet = going.sample(100);
+    assert_eq!(silent_for(&output, quiet), silent_for(&always, quiet));
+    assert!(
+      silent_for(&output, quiet) > Some(live - quiet),
+      "sounds before live goes on"
+    );
+  }
+
+  /// once live goes off, the host is told the lookahead again and a note starts as far behind
+  /// where it came as that, as it does when live was never on
+  #[test]
+  fn going_off_live_puts_the_notes_behind_again() {
+    let take = |set: Vec<(usize, &'static str, f32)>| Take {
+      played: vec![on(400, 0, 57)],
+      set: [vec![(0, "midi", 3.0), (0, "attack", 0.0)], set].concat(),
+      ..Take::new(RATE, tone(RATE as usize / 2))
+    };
+    let going = take(vec![(0, "live", 1.0), (300, "live", 0.0)]);
+    let (_, output, told) = run_telling_latency(&going, &[512]);
+    let told = told.expect("the latency is told") as usize;
+    assert_eq!(told, (0.02 * RATE) as usize);
+    let starts = going.sample(400) + told;
+    let (_, never, _) = run_telling_latency(&take(Vec::new()), &[512]);
+    // released as in `going_live_plays_the_notes_waiting`
+    let quiet = going.sample(100);
+    assert_eq!(silent_for(&output, quiet), silent_for(&never, quiet));
+    assert!(
+      silent_for(&output, quiet) > Some(starts - quiet),
+      "sounds early"
+    );
+  }
 }
