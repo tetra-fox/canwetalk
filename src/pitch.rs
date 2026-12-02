@@ -870,6 +870,40 @@ mod tests {
     }
   }
 
+  /// hum under a vowel keeps its lag from scoring enough to be taken up afresh, and the
+  /// crossings it leaves suggest the hum's own. the vowel is held all through regardless
+  #[test]
+  fn a_vowel_over_hum_is_held() {
+    for rate in [44_100.0, 48_000.0] {
+      for hum in [0.5, 0.6] {
+        let samples = rate as usize;
+        let vowel = vowel_sampled_at(rate, samples, |_| VOWEL_HZ);
+        let signal = vowel.iter().enumerate().map(|(index, x)| {
+          let time = index as f32 / rate;
+          let rising = (time / 0.05).min(1.0);
+          0.1 * (x + rising * hum * (std::f32::consts::TAU * 60.0 * time).sin())
+        });
+        let mut detector = Detector::new(rate, Range::Mid);
+        let mut lost = 0;
+        for x in signal {
+          let was_held = detector.voiced();
+          if let Some(period) = detector.push(x) {
+            let off = 12.0 * (rate / period / VOWEL_HZ).log2();
+            assert!(
+              off.abs() < 0.5,
+              "{off} semitones off at {rate} Hz under hum of {hum}"
+            );
+          }
+          lost += usize::from(was_held && !detector.voiced());
+        }
+        assert_eq!(
+          lost, 0,
+          "the vowel was dropped at {rate} Hz under hum of {hum}"
+        );
+      }
+    }
+  }
+
   /// a held pitch that glides is followed without losing it
   #[test]
   fn follows_a_glide() {
