@@ -126,11 +126,12 @@ const STRIP_LETTERS: f32 = 4.2;
 const TRIM_RADIUS: f32 = 8.0;
 const TRIM_HEIGHT: f32 = 9.0;
 /// the level meters on the strip: how long each is and how many lights it has, the quietest
-/// level they show in decibels, and the level they turn orange from
+/// level they show in decibels, and how many lights at the top are orange. with 2.5 dB to a
+/// light, the top one turns orange from -2.5 dB
 const METER_LONG: f32 = 120.0;
 const METER_LIGHTS: u32 = 24;
 const METER_FLOOR_DB: f32 = -60.0;
-const METER_WARN_DB: f32 = -3.0;
+const METER_WARN_LIGHTS: u32 = 1;
 /// the name over the screen, which shows both spectra and the notes
 const SCREEN_NAME: &str = "SPECTRUM";
 /// the screen at the top right, by the middle and the size of its face
@@ -846,7 +847,8 @@ fn strip() -> Strip {
 
 /// a level meter on the strip, lying on its side once turned a quarter
 fn meter() -> Meter {
-  let warn = (METER_WARN_DB - METER_FLOOR_DB) / -METER_FLOOR_DB;
+  // the share potpot compares each light's place from the bottom against
+  let warn = (METER_LIGHTS - METER_WARN_LIGHTS) as f32 / METER_LIGHTS as f32;
   Meter {
     colors: [CYAN, CYAN, ORANGE],
     yellow_from: warn,
