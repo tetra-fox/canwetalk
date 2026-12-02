@@ -205,7 +205,7 @@ struct Row {
 const DISPLAY_TALL: f32 = 40.0;
 const DISPLAY_BORDER: f32 = 2.0;
 const DISPLAY_CLEAR: f32 = 4.0;
-/// the room between two fields side by side or one over the other
+/// the least room between two fields side by side or one over the other
 const FIELD_GAP: f32 = 6.0;
 
 /// the room over the first row, at the top of the panel, and under the last, over the strip
@@ -1957,7 +1957,7 @@ mod tests {
   }
 
   #[test]
-  fn every_control_fits_in_its_field_and_no_two_fields_meet() {
+  fn every_control_fits_in_its_field_and_fields_keep_their_gap() {
     let screen = Screen::new(SCREEN_SIZE.x, SCREEN_SIZE.y);
     let (spots, fields) = layout(screen.border);
     // each control is in one group alone, which with every one placed is once each
@@ -1983,9 +1983,11 @@ mod tests {
     }
     for (index, one) in fields.iter().enumerate() {
       for other in &fields[index + 1..] {
+        // spread fields are FIELD_GAP apart only to within the rounding of the sums placing them
+        let gap = FIELD_GAP - 1e-3;
         let apart = |side: fn(&Field) -> [f32; 2]| {
           let ([a_from, a_to], [b_from, b_to]) = (side(one), side(other));
-          a_to <= b_from || b_to <= a_from
+          a_to + gap <= b_from || b_to + gap <= a_from
         };
         assert!(
           apart(|field| field.across) || apart(|field| field.down),
