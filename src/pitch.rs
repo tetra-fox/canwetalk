@@ -769,6 +769,107 @@ mod tests {
     }
   }
 
+  /// a slow wave, like breath on the microphone, is alike at every lag near the held one, so
+  /// the best of them runs off as a vowel fades into it. the pitch is lost before it goes far.
+  /// the followed pitch trails the estimates, so the last one taken can be a little further
+  #[test]
+  fn a_pitch_that_runs_off_is_lost() {
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+      for hz in [110.0, 220.0] {
+        let samples = rate as usize;
+        let vowel = vowel_sampled_at(rate, samples, |_| hz);
+        let signal = vowel.iter().enumerate().map(|(index, x)| {
+          let time = index as f32 / rate;
+          let faded = ((time - 0.3) / 0.1).clamp(0.0, 1.0);
+          let wave = (std::f32::consts::TAU * 8.0 * time).sin();
+          0.1 * ((1.0 - faded) * x + faded * wave)
+        });
+        let mut detector = Detector::new(rate, Range::Mid);
+        let mut furthest = 0f32;
+        for x in signal {
+          let was_held = detector.voiced();
+          let estimate = detector.push(x);
+          if was_held && !detector.voiced() {
+            break;
+          }
+          if let Some(period) = estimate {
+            let off = 12.0 * (rate / period / hz).log2();
+            furthest = furthest.max(off.abs());
+          }
+        }
+        assert!(
+          furthest < REACH_SEMITONES + 0.5,
+          "{hz} Hz at {rate} Hz went {furthest} semitones off before it was lost"
+        );
+      }
+    }
+  }
+
+  /// a vowel that fades leaves a steady tone that is no harmonic of it, which is taken up only
+  /// once the vowel has been gone for `REMEMBERED_SECONDS`. a vowel at a far pitch that starts
+  /// after a pause that long is found about as soon as one after silence
+  #[test]
+  fn a_far_pitch_waits_for_the_lost_one_to_be_forgotten() {
+    let remembered = |rate: f32| (REMEMBERED_SECONDS * rate) as usize;
+    for rate in [44_100.0, 48_000.0, 96_000.0] {
+      for hz in [110.0, 220.0] {
+        let samples = rate as usize;
+        let vowel = vowel_sampled_at(rate, samples, |_| hz);
+        let tone = 1.7 * hz;
+        let signal = vowel.iter().enumerate().map(|(index, x)| {
+          let time = index as f32 / rate;
+          let faded = ((time - 0.3) / 0.02).clamp(0.0, 1.0);
+          0.1 * ((1.0 - faded) * x + 0.3 * (std::f32::consts::TAU * tone * time).sin())
+        });
+        let mut detector = Detector::new(rate, Range::Mid);
+        let (mut last_held, mut taken) = (0, false);
+        for (index, x) in signal.enumerate() {
+          let Some(period) = detector.push(x) else {
+            continue;
+          };
+          if 12.0 * (rate / period / hz).log2().abs() <= REACH_SEMITONES {
+            last_held = index;
+            continue;
+          }
+          let since = index - last_held;
+          assert!(
+            since > remembered(rate),
+            "{tone} Hz at {rate} Hz taken {since} samples after {hz} Hz"
+          );
+          taken = true;
+          break;
+        }
+        assert!(taken, "{tone} Hz at {rate} Hz was never taken");
+
+        let (pause, far) = (remembered(rate) + rate as usize / 100, 1.5 * hz);
+        let periods_to_find = |before: Vec<f32>| {
+          let mut signal = before;
+          signal.extend(std::iter::repeat_n(0.0, pause));
+          let starts = signal.len();
+          signal.extend(vowel_sampled_at(rate, samples / 4, |_| far));
+          let mut detector = Detector::new(rate, Range::Mid);
+          let found = signal.iter().enumerate().position(|(index, &x)| {
+            let estimate = detector.push(2.0 * x);
+            let near = |period: f32| (rate / period / far - 1.0).abs() < 0.01;
+            index >= starts && estimate.is_some_and(near)
+          });
+          found.map(|found| (found - starts) as f32 * far / rate)
+        };
+        let after_pause = periods_to_find(vowel_sampled_at(rate, samples / 4, |_| hz));
+        let after_silence = periods_to_find(vec![0.0; samples / 4]);
+        // the first vowel rings on in the crossing filters, and a crossing in the pause can
+        // start the count of crossings to the first look early, which costs a retry
+        assert!(
+          after_pause
+            .zip(after_silence)
+            .is_some_and(|(pause, silence)| pause <= silence + 1.0),
+          "{far} Hz at {rate} Hz is found after {after_pause:?} periods after a pause, \
+           {after_silence:?} after silence"
+        );
+      }
+    }
+  }
+
   /// a held pitch that glides is followed without losing it
   #[test]
   fn follows_a_glide() {
