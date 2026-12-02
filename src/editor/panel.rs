@@ -1642,8 +1642,8 @@ fn chosen<E: Enum>(reading: &Reading) -> E {
 
 /// the envelope's shape on its screen, lit at `light` of its full light.
 /// the attack, the decay and the release each run across as far as their knobs are turned,
-/// from none at the start of a knob's turn to a third of the screen at its end, with the
-/// sustain held at its level between the decay and the release
+/// from none at the start of a knob's turn to one turn's width at its end, with the sustain
+/// held at its level for `HOLD` turns between the decay and the release
 fn envelope_shape(
   Display { at, size }: Display,
   [attack, decay, sustain, release]: [f32; 4],
