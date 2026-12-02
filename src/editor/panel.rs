@@ -1842,7 +1842,10 @@ mod tests {
   use potpot_controls::flat::Shape;
   use potpot_controls::interaction::{Control as Handled, Dial, Interaction, Readout};
 
+  use nice_plug::prelude::{EnumParam, Param};
+
   use super::*;
+  use crate::params::CanWeTalkParams;
   use crate::spectrum::SLOTS;
 
   #[test]
@@ -1910,6 +1913,35 @@ mod tests {
     }
     // the input's and the one voice inside the plot's, and none for the others
     assert_eq!(pitch_lines, 2);
+  }
+
+  /// the reading a selector shows with the host's own parameter at `choice`
+  fn reading_of<E: Enum + PartialEq>(param: &EnumParam<E>, choice: E) -> Reading {
+    let dials = vec![Dial::linear([0.0, 1.0], 0.5, None, 2, "")];
+    let handled = vec![Handled::new(0, Readout::new(4))];
+    let panel = Interaction::new(dials, handled, [WIDTH, HEIGHT], [1.0, 1.0]);
+    let mut readings = panel.readings(&[param.preview_normalized(choice)]);
+    readings.pop().expect("a reading for the one control")
+  }
+
+  /// the screen's range and the envelope's dimming follow the choice the host has set
+  #[test]
+  fn a_selector_reads_back_the_choice_its_parameter_is_at() {
+    let params = CanWeTalkParams::default();
+    for index in 0..Detected::variants().len() {
+      let range = Detected::from_index(index);
+      assert_eq!(
+        chosen::<Detected>(&reading_of(&params.detect, range)),
+        range
+      );
+    }
+    for index in 0..Mode::variants().len() {
+      let mode = Mode::from_index(index);
+      let reading = reading_of(&params.notes.mode, mode);
+      assert_eq!(chosen::<Mode>(&reading), mode);
+      let gated = matches!(mode, Mode::MonoGate | Mode::PolyGate);
+      assert_eq!(plays_envelope(&reading), gated, "{mode:?}");
+    }
   }
 
   /// the scene with every control halfway, nothing typed and a pitch on the screen
