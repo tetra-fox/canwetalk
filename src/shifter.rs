@@ -1230,12 +1230,12 @@ mod tests {
       },
       ..NEUTRAL
     };
-    let (input, sounds) = vowel_out_of_silence(hz);
+    let (input, _) = vowel_out_of_silence(hz);
     let mut shifter = shifter_in(&settings);
     let mut made = Vec::new();
-    for (index, &x) in input.iter().enumerate() {
+    for &x in &input {
       shifter.process(&mut [[x, x]], &mut [[0.0; 2]], &[settings]);
-      if index == sounds + shifter.latency() {
+      if shifter.heard[0].0.onset {
         made = (shifter.notes.made_pitches(true).iter())
           .map(|pitch| pitch * f64::from(RATE) / 2.0)
           .collect();
@@ -1244,7 +1244,7 @@ mod tests {
     let expected = f64::from(hz) * 2f64.powf(shift);
     assert!(
       (made[0] / expected - 1.0).abs() < 0.01,
-      "{made:?} Hz where the sound reaches the voice"
+      "{made:?} Hz where the sound is found"
     );
   }
 
