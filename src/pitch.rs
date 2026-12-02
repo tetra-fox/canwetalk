@@ -236,8 +236,8 @@ impl Detector {
     self.range
   }
 
-  /// whether the last estimate stands, which it does until a later one scores too low, the
-  /// crossings stop or the input falls silent
+  /// whether the last estimate stands, which it does until a later one scores too low or is out
+  /// of its reach, the crossings stop or the input falls silent
   pub(crate) fn voiced(&self) -> bool {
     self.held.is_some()
   }
