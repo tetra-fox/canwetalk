@@ -38,7 +38,8 @@ const LEFT: f32 = EAR + 8.0;
 const RIGHT: f32 = WIDTH - EAR - 8.0;
 /// the light built into the hardware
 const CYAN: Vec3 = Vec3::new(0.2, 0.85, 1.0);
-/// the color of the caret and the selection while a value is typed
+/// the color of the caret and the selection while a value is typed, and of the range of
+/// pitches detection looks for on the screen
 const AMBER: Vec3 = Vec3::new(1.0, 0.66, 0.14);
 /// the one color for a warning, which a level meter turns near full scale
 const ORANGE: Vec3 = Vec3::new(1.0, 0.38, 0.05);
@@ -170,6 +171,13 @@ const HERTZ_NAMES: [(f32, &str); 3] = [(100.0, "100"), (1000.0, "1K"), (10_000.0
 /// pitches the voices make and the names of the output's lines
 const FACE: Vec3 = Vec3::new(0.008, 0.014, 0.018);
 const GRID: Color = [0.035, 0.11, 0.14, 1.0];
+const LABELS: Color = [0.12, 0.42, 0.52, 1.0];
+const FILL: Color = [0.02, 0.12, 0.16, 1.0];
+const EDGE: Color = [CYAN.x, CYAN.y, CYAN.z, 1.0];
+const PITCH: Color = [0.92, 1.0, 1.0, 1.0];
+const MADE: Color = [0.78, 0.96, 1.0, 1.0];
+const MADE_PITCH: Color = [0.38, 0.5, 0.56, 1.0];
+const MADE_LABELS: Color = [0.28, 0.4, 0.46, 1.0];
 /// the dashed lines at the ends of the range of pitches detection looks for: their color, and
 /// how long each dash is and the gap after it
 const RANGE_EDGE: Color = [AMBER.x * 0.8, AMBER.y * 0.8, AMBER.z * 0.8, 1.0];
@@ -179,13 +187,6 @@ const RANGE_DASH: Dashes = Dashes {
 };
 /// the clear amber over the range, which covers this much of what the screen shows under it
 const RANGE_TINT: Color = [AMBER.x, AMBER.y, AMBER.z, 0.14];
-const LABELS: Color = [0.12, 0.42, 0.52, 1.0];
-const FILL: Color = [0.02, 0.12, 0.16, 1.0];
-const EDGE: Color = [CYAN.x, CYAN.y, CYAN.z, 1.0];
-const PITCH: Color = [0.92, 1.0, 1.0, 1.0];
-const MADE: Color = [0.78, 0.96, 1.0, 1.0];
-const MADE_PITCH: Color = [0.38, 0.5, 0.56, 1.0];
-const MADE_LABELS: Color = [0.28, 0.4, 0.46, 1.0];
 
 /// a group by where its parts are down the panel: its name, the middle of the envelope's
 /// screen, the middles of its controls, the names under them and the windows their values show
