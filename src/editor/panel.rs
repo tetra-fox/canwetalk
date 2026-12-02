@@ -398,7 +398,7 @@ impl Kind {
         let [up, down] = selector_stops(choices).reach();
         [up, down.max(SELECTOR_RADIUS)]
       }
-      // over and under the collar
+      // over and under the knob, which has nothing around it
       Self::Trim => [TRIM_RADIUS, TRIM_RADIUS],
       Self::Switch => {
         let switch = switch();
@@ -821,9 +821,9 @@ fn strip() -> Strip {
   ] = <[_; 13]>::try_from(pack([EAR, WIDTH - EAR], &middle_parts, Pack::Center))
     .expect("a place for each part of the middle of the strip");
   let end_parts = [
-    lit_width(Control::Mix.name(), STRIP_LETTERS),
+    lit_width(Control::Mix.name(), Kind::Trim.name_tall()),
     6.0,
-    2.0 * TRIM_RADIUS,
+    Kind::Trim.slot(),
     10.0,
     LOUD_LIGHT_SIZE,
   ];
@@ -1308,10 +1308,12 @@ impl Front {
       Mat4::from_translation(Vec3::new(span[0], STRIP_Y, STRIP_UP))
         * Mat4::from_rotation_z(FRAC_PI_2)
     });
-    let names = METER_NAMES.into_iter().zip([in_name, out_name]);
-    for (name, span) in names.chain([(Control::Mix.name(), mix_name)]) {
+    let names = (METER_NAMES.into_iter().zip([in_name, out_name]))
+      .map(|(name, span)| (name, span, STRIP_LETTERS))
+      .chain([(Control::Mix.name(), mix_name, Kind::Trim.name_tall())]);
+    for (name, span, tall) in names {
       put(
-        lit_legend(name, STRIP_LETTERS),
+        lit_legend(name, tall),
         middle(span),
         STRIP_Y,
         STRIP_UP,
