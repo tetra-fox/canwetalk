@@ -9,15 +9,12 @@
         mingw = ci.lib.mingw pkgs;
       in {
         default = pkgs.mkShell {
-          packages =
-            [
-              (ci.lib.toolchain pkgs ./rust-toolchain.toml)
-              pkgs.just
-              # finds the audio libraries below for `just editor`
-              pkgs.pkg-config
-            ]
-            # links the x86_64-pc-windows-gnu build that `just bundle-windows` makes
-            ++ mingw.packages;
+          packages = [
+            (ci.lib.toolchain pkgs ./rust-toolchain.toml)
+            pkgs.just
+            # finds the audio libraries below for `just editor`
+            pkgs.pkg-config
+          ];
 
           # what the plugin as its own program plays through
           buildInputs = with pkgs; [
@@ -25,8 +22,9 @@
             libjack2
           ];
 
+          # the mingw compiler builds the x86_64-pc-windows-gnu target
           env =
-            mingw.env
+            mingw
             // {
               LD_LIBRARY_PATH = ci.lib.windowLibs pkgs;
             };
