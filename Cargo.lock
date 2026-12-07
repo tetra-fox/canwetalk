@@ -1868,7 +1868,7 @@ dependencies = [
 [[package]]
 name = "potpot"
 version = "0.1.0"
-source = "git+https://github.com/tetra-fox/potpot?branch=main#b808188712a5852c01cfd08de19f48136837bc7c"
+source = "git+https://github.com/tetra-fox/potpot?branch=main#c44229dcf2e9e5fce200ef39d09d24dd917c23be"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1880,12 +1880,12 @@ dependencies = [
 [[package]]
 name = "potpot-controls"
 version = "0.1.0"
-source = "git+https://github.com/tetra-fox/potpot?branch=main#b808188712a5852c01cfd08de19f48136837bc7c"
+source = "git+https://github.com/tetra-fox/potpot?branch=main#c44229dcf2e9e5fce200ef39d09d24dd917c23be"
 
 [[package]]
 name = "potpot-window"
 version = "0.1.0"
-source = "git+https://github.com/tetra-fox/potpot?branch=main#b808188712a5852c01cfd08de19f48136837bc7c"
+source = "git+https://github.com/tetra-fox/potpot?branch=main#c44229dcf2e9e5fce200ef39d09d24dd917c23be"
 dependencies = [
  "arboard",
  "baseview",
