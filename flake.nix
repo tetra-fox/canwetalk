@@ -1,16 +1,16 @@
 {
   description = "canwetalk, a monophonic pitch and formant shifter plugin";
 
-  inputs.ci.url = "github:tetra-fox/ci";
+  inputs.devkit.url = "github:tetra-fox/devkit";
 
-  outputs = {ci, ...}: {
-    devShells = ci.lib.eachSystem ci.lib.linux (
+  outputs = {devkit, ...}: {
+    devShells = devkit.lib.eachSystem devkit.lib.linux (
       pkgs: let
-        mingw = ci.lib.mingw pkgs;
+        mingw = devkit.lib.mingw pkgs;
       in {
         default = pkgs.mkShell {
           packages = [
-            (ci.lib.toolchain pkgs ./rust-toolchain.toml)
+            (devkit.lib.toolchain pkgs ./rust-toolchain.toml)
             pkgs.just
             # finds the audio libraries below for `just editor`
             pkgs.pkg-config
@@ -26,12 +26,12 @@
           env =
             mingw
             // {
-              LD_LIBRARY_PATH = ci.lib.windowLibs pkgs;
+              LD_LIBRARY_PATH = devkit.lib.windowLibs pkgs;
             };
         };
       }
     );
 
-    formatter = ci.formatter;
+    formatter = devkit.formatter;
   };
 }
